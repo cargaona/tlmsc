@@ -111,7 +111,7 @@ func buildCarouselCaption(result *albumResult) string {
 
 // sendCarouselItem sends the current carousel album as a photo message
 // Returns the sent message so the caller can track its ID
-func (h *Handlers) sendCarouselItem(chatID int64, state *searchState) (tgbotapi.Message, error) {
+func (h *Handlers) sendCarouselItem(t Target, state *searchState) (tgbotapi.Message, error) {
 	result := &state.Albums[state.Index]
 
 	// Fetch cover URL if not cached
@@ -124,14 +124,11 @@ func (h *Handlers) sendCarouselItem(chatID int64, state *searchState) (tgbotapi.
 
 	// Send as photo if cover URL available, otherwise text
 	if result.Album.CoverURL != "" {
-		return h.bot.SendPhoto(chatID, result.Album.CoverURL, caption, markup)
+		return h.bot.SendPhoto(t, result.Album.CoverURL, caption, markup)
 	}
 
 	// Fallback: text-only message
-	msg := tgbotapi.NewMessage(chatID, caption)
-	msg.ParseMode = tgbotapi.ModeMarkdownV2
-	msg.ReplyMarkup = markup
-	return h.bot.Send(msg)
+	return h.bot.SendText(t, caption, &markup)
 }
 
 // editCarouselItem edits the current carousel message in-place with a new photo
@@ -212,14 +209,11 @@ func listText(totalAlbums int, currentPage int) string {
 }
 
 // sendAlbumList sends or edits the paginated album list message
-func (h *Handlers) sendAlbumList(chatID int64, state *searchState) (tgbotapi.Message, error) {
+func (h *Handlers) sendAlbumList(t Target, state *searchState) (tgbotapi.Message, error) {
 	markup := buildListKeyboard(state.Albums, state.Page)
 	text := listText(len(state.Albums), state.Page)
 
-	msg := tgbotapi.NewMessage(chatID, text)
-	msg.ParseMode = tgbotapi.ModeMarkdownV2
-	msg.ReplyMarkup = markup
-	return h.bot.Send(msg)
+	return h.bot.SendText(t, text, &markup)
 }
 
 // updateAlbumList edits the existing album list message with a new page
@@ -233,7 +227,7 @@ func (h *Handlers) updateAlbumList(chatID int64, state *searchState) {
 const resultsPerPage = 10
 
 // HandleStart sends a welcome message
-func (h *Handlers) HandleStart(update *tgbotapi.Update) error {
+func (h *Handlers) HandleStart(update *Update) error {
 	welcomeMsg := `Welcome to *TLMSC*\! 🎵
 
 I can help you search for albums and download them to your library\.
@@ -245,15 +239,12 @@ Available commands:
 
 Example: /search rumours fleetwood mac`
 
-	msg := tgbotapi.NewMessage(update.Message.Chat.ID, welcomeMsg)
-	msg.ParseMode = tgbotapi.ModeMarkdownV2
-
-	_, err := h.bot.Send(msg)
+	_, err := h.bot.SendText(update.Target, welcomeMsg, nil)
 	return err
 }
 
 // HandleHelp sends help information and available commands
-func (h *Handlers) HandleHelp(update *tgbotapi.Update) error {
+func (h *Handlers) HandleHelp(update *Update) error {
 	helpMsg := `*TLMSC* \- Album Search & Download Bot 🎵
 
 *Commands:*
@@ -271,27 +262,21 @@ _Use /import for manual imports if needed_
 
 Example: /search rumours fleetwood mac`
 
-	msg := tgbotapi.NewMessage(update.Message.Chat.ID, helpMsg)
-	msg.ParseMode = tgbotapi.ModeMarkdownV2
-
-	_, err := h.bot.Send(msg)
+	_, err := h.bot.SendText(update.Target, helpMsg, nil)
 	return err
 }
 
 // HandleSearch searches for albums on streamrip sources
-func (h *Handlers) HandleSearch(update *tgbotapi.Update) error {
+func (h *Handlers) HandleSearch(update *Update) error {
+	t := update.Target
 	query := strings.TrimSpace(update.Message.CommandArguments())
 	if query == "" {
-		msg := tgbotapi.NewMessage(update.Message.Chat.ID, "Please provide a search query\\. Example: /search rumours fleetwood mac")
-		msg.ParseMode = tgbotapi.ModeMarkdownV2
-		_, err := h.bot.Send(msg)
+		_, err := h.bot.SendText(t, "Please provide a search query\\. Example: /search rumours fleetwood mac", nil)
 		return err
 	}
 
-	chatID := update.Message.Chat.ID
-
 	// Show typing indicator while searching
-	h.bot.SendChatAction(chatID, tgbotapi.ChatTyping)
+	h.bot.SendChatAction(t, tgbotapi.ChatTyping)
 
 	// Search on all sources
 	var allAlbums []albumResult
@@ -321,9 +306,7 @@ func (h *Handlers) HandleSearch(update *tgbotapi.Update) error {
 
 	// If no results found
 	if len(allAlbums) == 0 {
-		noResultsMsg := tgbotapi.NewMessage(chatID, "No albums found\\. Try a different query\\.")
-		noResultsMsg.ParseMode = tgbotapi.ModeMarkdownV2
-		h.bot.Send(noResultsMsg)
+		h.bot.SendText(t, "No albums found\\. Try a different query\\.", nil)
 		return nil
 	}
 
@@ -333,17 +316,17 @@ func (h *Handlers) HandleSearch(update *tgbotapi.Update) error {
 		Index:  0,
 		Page:   0,
 	}
-	searchResults[chatID] = state
+	setSearchState(t, state)
 
 	// Send album list
-	listMsg, err := h.sendAlbumList(chatID, state)
+	listMsg, err := h.sendAlbumList(t, state)
 	if err != nil {
 		return err
 	}
 	state.ListMessageID = listMsg.MessageID
 
 	// Send first carousel item below the list
-	carouselMsg, err := h.sendCarouselItem(chatID, state)
+	carouselMsg, err := h.sendCarouselItem(t, state)
 	if err != nil {
 		return err
 	}
@@ -353,7 +336,7 @@ func (h *Handlers) HandleSearch(update *tgbotapi.Update) error {
 }
 
 // HandleQueue shows the current download queue status
-func (h *Handlers) HandleQueue(update *tgbotapi.Update) error {
+func (h *Handlers) HandleQueue(update *Update) error {
 	active := h.queue.GetActive()
 
 	var msg string
@@ -364,22 +347,19 @@ func (h *Handlers) HandleQueue(update *tgbotapi.Update) error {
 		msg = "No active downloads\\. Use /search to find albums\\."
 	}
 
-	queueMsg := tgbotapi.NewMessage(update.Message.Chat.ID, msg)
-	queueMsg.ParseMode = tgbotapi.ModeMarkdownV2
-
-	_, err := h.bot.Send(queueMsg)
+	_, err := h.bot.SendText(update.Target, msg, nil)
 	return err
 }
 
 // HandleImport runs beet import on the staging directory and cleans up after
-func (h *Handlers) HandleImport(update *tgbotapi.Update) error {
-	chatID := update.Message.Chat.ID
+func (h *Handlers) HandleImport(update *Update) error {
+	t := update.Target
+	chatID := t.ChatID
 
 	// Check if there's anything to import
 	entries, err := os.ReadDir(h.stagingPath)
 	if err != nil {
-		msg := tgbotapi.NewMessage(chatID, "❌ Failed to read staging directory")
-		h.bot.Send(msg)
+		h.bot.SendText(t, "❌ Failed to read staging directory", nil)
 		return err
 	}
 
@@ -392,22 +372,18 @@ func (h *Handlers) HandleImport(update *tgbotapi.Update) error {
 	}
 
 	if len(dirs) == 0 {
-		msg := tgbotapi.NewMessage(chatID, "No albums in staging to import\\.")
-		msg.ParseMode = tgbotapi.ModeMarkdownV2
-		h.bot.Send(msg)
+		h.bot.SendText(t, "No albums in staging to import\\.", nil)
 		return nil
 	}
 
 	// Send importing message
-	importingMsg := tgbotapi.NewMessage(chatID, fmt.Sprintf("⏳ Importing %d album\\(s\\) to beets\\.\\.\\.", len(dirs)))
-	importingMsg.ParseMode = tgbotapi.ModeMarkdownV2
-	sentMsg, err := h.bot.Send(importingMsg)
+	sentMsg, err := h.bot.SendText(t, fmt.Sprintf("⏳ Importing %d album\\(s\\) to beets\\.\\.\\.", len(dirs)), nil)
 	if err != nil {
 		return err
 	}
 
 	// Show uploading indicator while importing
-	h.bot.SendChatAction(chatID, tgbotapi.ChatUploadDocument)
+	h.bot.SendChatAction(t, tgbotapi.ChatUploadDocument)
 
 	// Run beet import -q with asis fallback so weak matches are imported with original tags
 	cmd := exec.Command("beet", "import", "-q", "--quiet-fallback=asis", h.stagingPath)
@@ -471,14 +447,15 @@ func (h *Handlers) HandleImport(update *tgbotapi.Update) error {
 }
 
 // HandleCallback handles inline button presses
-func (h *Handlers) HandleCallback(update *tgbotapi.Update) error {
+func (h *Handlers) HandleCallback(update *Update) error {
 	callbackID := update.CallbackQuery.ID
 	data := update.CallbackQuery.Data
-	chatID := update.CallbackQuery.Message.Chat.ID
+	t := update.Target
+	chatID := t.ChatID
 	messageID := update.CallbackQuery.Message.MessageID
 
-	// Get the search state for this chat
-	state, ok := searchResults[chatID]
+	// Get the search state for this topic
+	state, ok := getSearchState(t)
 	if !ok {
 		h.bot.AnswerCallbackQuery(callbackID, "Session expired, please search again", true)
 		return nil
@@ -517,7 +494,7 @@ func (h *Handlers) HandleCallback(update *tgbotapi.Update) error {
 		if state.MessageID != 0 {
 			h.bot.DeleteMessage(chatID, state.MessageID)
 		}
-		newMsg, err := h.sendCarouselItem(chatID, state)
+		newMsg, err := h.sendCarouselItem(t, state)
 		if err != nil {
 			return err
 		}
@@ -533,7 +510,7 @@ func (h *Handlers) HandleCallback(update *tgbotapi.Update) error {
 			if err := h.editCarouselItem(chatID, messageID, state); err != nil {
 				// Fallback to delete+send if edit fails
 				h.bot.DeleteMessage(chatID, messageID)
-				newMsg, err := h.sendCarouselItem(chatID, state)
+				newMsg, err := h.sendCarouselItem(t, state)
 				if err != nil {
 					return err
 				}
@@ -549,7 +526,7 @@ func (h *Handlers) HandleCallback(update *tgbotapi.Update) error {
 			state.Index--
 			if err := h.editCarouselItem(chatID, messageID, state); err != nil {
 				h.bot.DeleteMessage(chatID, messageID)
-				newMsg, err := h.sendCarouselItem(chatID, state)
+				newMsg, err := h.sendCarouselItem(t, state)
 				if err != nil {
 					return err
 				}
@@ -606,9 +583,7 @@ func (h *Handlers) HandleCallback(update *tgbotapi.Update) error {
 	escapedArtist := escapeMarkdownV2(album.Artist)
 	escapedTitle := escapeMarkdownV2(album.Title)
 	downloadingText := fmt.Sprintf("*%s \\- %s*\n\n⏳ Queued for download", escapedArtist, escapedTitle)
-	statusMsg := tgbotapi.NewMessage(chatID, downloadingText)
-	statusMsg.ParseMode = tgbotapi.ModeMarkdownV2
-	sentMsg, err := h.bot.Send(statusMsg)
+	sentMsg, err := h.bot.SendText(t, downloadingText, nil)
 	if err != nil {
 		h.bot.AnswerCallbackQuery(callbackID, "Download queued", false)
 		return err
@@ -616,7 +591,7 @@ func (h *Handlers) HandleCallback(update *tgbotapi.Update) error {
 
 	// Create and enqueue download job with the correct status message ID
 	job := &streamrip.DownloadJob{
-		ID:       fmt.Sprintf("%d_%d", chatID, sentMsg.MessageID),
+		ID:       newJobID(t, sentMsg.MessageID),
 		Album:    album,
 		DestPath: "/data/staging",
 		Source:   source,
@@ -643,30 +618,73 @@ type searchState struct {
 	ListMessageID int // album list text message
 }
 
-// searchResults temporarily stores search results keyed by chat ID
-var searchResults = make(map[int64]*searchState)
+// searchResults holds the live carousel per destination.
+//
+// Keyed by Target, not by chat: in a supergroup every topic shares one chat id,
+// so keying by chat would make a search in one topic overwrite the carousel in
+// another — and the buttons of the clobbered one would then drive the wrong
+// album list.
+//
+// The mutex is not paranoia: handlers run on the polling goroutine, but a
+// cleanup or a future worker callback would not, and this map has no other
+// guard.
+var (
+	searchMu      sync.Mutex
+	searchResults = make(map[Target]*searchState)
+)
 
-// parseJobID extracts chatID and messageID from a job ID string
-func parseJobID(jobID string) (int64, int, bool) {
+func setSearchState(t Target, st *searchState) {
+	searchMu.Lock()
+	defer searchMu.Unlock()
+	searchResults[t] = st
+}
+
+func getSearchState(t Target) (*searchState, bool) {
+	searchMu.Lock()
+	defer searchMu.Unlock()
+	st, ok := searchResults[t]
+	return st, ok
+}
+
+// newJobID encodes where a download's status message lives.
+//
+// The topic has to travel with the job: the download worker reports progress
+// from another goroutine, long after the update that started it is gone, and
+// without the thread id its edits would be aimed at the wrong place.
+func newJobID(t Target, messageID int) string {
+	return fmt.Sprintf("%d_%d_%d", t.ChatID, t.ThreadID, messageID)
+}
+
+// parseJobID reverses newJobID.
+//
+// Strict about the field count on purpose: a mismatch means the id was built by
+// code that disagrees with this one, and guessing which field is missing would
+// aim an edit at an arbitrary message.
+func parseJobID(jobID string) (Target, int, bool) {
 	parts := strings.Split(jobID, "_")
-	if len(parts) != 2 {
-		return 0, 0, false
+	if len(parts) != 3 {
+		return Target{}, 0, false
 	}
 	chatID, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil {
-		return 0, 0, false
+		return Target{}, 0, false
 	}
-	messageID, err := strconv.Atoi(parts[1])
+	threadID, err := strconv.Atoi(parts[1])
 	if err != nil {
-		return 0, 0, false
+		return Target{}, 0, false
 	}
-	return chatID, messageID, true
+	messageID, err := strconv.Atoi(parts[2])
+	if err != nil {
+		return Target{}, 0, false
+	}
+	return Target{ChatID: chatID, ThreadID: threadID}, messageID, true
 }
 
 // UpdateDownloadMessage updates the Telegram message with download status
 // Throttles intermediate progress updates to 1 per 3 seconds
 func (h *Handlers) UpdateDownloadMessage(job *streamrip.DownloadJob, progress streamrip.Progress) {
-	chatID, messageID, ok := parseJobID(job.ID)
+	t, messageID, ok := parseJobID(job.ID)
+	chatID := t.ChatID
 	if !ok {
 		if h.debug {
 			fmt.Printf("[handlers] Invalid job ID format: %s\n", job.ID)
@@ -722,12 +740,13 @@ func (h *Handlers) UpdateDownloadMessage(job *streamrip.DownloadJob, progress st
 
 	// Auto-import after successful download
 	if progress.Status == "completed" {
-		go h.autoImport(chatID, messageID, job)
+		go h.autoImport(t, messageID, job)
 	}
 }
 
 // autoImport imports a recently downloaded album and updates the status message
-func (h *Handlers) autoImport(chatID int64, messageID int, job *streamrip.DownloadJob) {
+func (h *Handlers) autoImport(t Target, messageID int, job *streamrip.DownloadJob) {
+	chatID := t.ChatID
 	// Find the most recently modified directory in staging (the one just downloaded)
 	albumDir := h.findLatestStagingDir()
 	if albumDir == "" {
@@ -736,7 +755,7 @@ func (h *Handlers) autoImport(chatID int64, messageID int, job *streamrip.Downlo
 		return
 	}
 
-	h.bot.SendChatAction(chatID, tgbotapi.ChatUploadDocument)
+	h.bot.SendChatAction(t, tgbotapi.ChatUploadDocument)
 
 	cmd := exec.Command("beet", "import", "-q", "--quiet-fallback=asis", albumDir)
 	output, err := cmd.CombinedOutput()
