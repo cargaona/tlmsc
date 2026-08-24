@@ -35,6 +35,7 @@ func main() {
 	if cfg.DebugMode {
 		fmt.Println("Debug mode enabled")
 		fmt.Printf("Staging path: %s\n", cfg.StagingPath)
+		fmt.Printf("Search sources: %v\n", cfg.Sources)
 	}
 
 	// Initialize clients
@@ -63,7 +64,7 @@ func main() {
 	downloadQueue := download.NewQueue(10)
 
 	// Initialize handlers
-	handlers := telegram.NewHandlers(tgBot, streamripClient, downloadQueue, cfg.StagingPath, cfg.DebugMode)
+	handlers := telegram.NewHandlers(tgBot, streamripClient, downloadQueue, cfg.StagingPath, cfg.Sources, cfg.DebugMode)
 
 	// Register command handlers
 	tgBot.RegisterHandler("start", handlers.HandleStart)

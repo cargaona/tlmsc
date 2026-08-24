@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 )
 
 type Config struct {
@@ -19,7 +20,7 @@ func LoadFromEnv() *Config {
 		AllowedIDs:    getEnv("TELEGRAM_ALLOWED_IDS", ""),
 		StagingPath:   getEnv("STAGING_PATH", "/data/staging"),
 		BeetsDir:      getEnv("BEETSDIR", "/config/beets"),
-		Sources:       []string{"qobuz", "deezer"},
+		Sources:       sources(getEnv("MUSIC_SOURCES", "deezer")),
 		DebugMode:     getEnv("DEBUG", "false") == "true",
 	}
 
@@ -31,4 +32,24 @@ func getEnv(key, defaultValue string) string {
 		return value
 	}
 	return defaultValue
+}
+
+// sources parses the comma-separated search backends.
+//
+// This used to be a hardcoded []string{"qobuz", "deezer"} in the search handler
+// while Config.Sources sat here unread — two lists, one of them a decoy, and the
+// decoy was the one that looked authoritative. Qobuz was searched on every query
+// with empty credentials, so it aborted at streamrip's interactive prompt every
+// time and the only trace was a skipped source in the log.
+//
+// Default is deezer alone: adding a backend should be a deliberate act, because
+// every one of them is searched on every query.
+func sources(raw string) []string {
+	var out []string
+	for _, s := range strings.Split(raw, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }

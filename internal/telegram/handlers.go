@@ -21,17 +21,19 @@ type Handlers struct {
 	client           *streamrip.Client
 	queue            *download.Queue
 	stagingPath      string
+	sources          []string
 	debug            bool
 	lastProgressEdit map[string]time.Time
 	progressMu       sync.Mutex
 }
 
-func NewHandlers(bot *Bot, client *streamrip.Client, queue *download.Queue, stagingPath string, debug bool) *Handlers {
+func NewHandlers(bot *Bot, client *streamrip.Client, queue *download.Queue, stagingPath string, sources []string, debug bool) *Handlers {
 	return &Handlers{
 		bot:              bot,
 		client:           client,
 		queue:            queue,
 		stagingPath:      stagingPath,
+		sources:          sources,
 		debug:            debug,
 		lastProgressEdit: make(map[string]time.Time),
 	}
@@ -280,7 +282,7 @@ func (h *Handlers) HandleSearch(update *Update) error {
 
 	// Search on all sources
 	var allAlbums []albumResult
-	for _, source := range []string{"qobuz", "deezer"} {
+	for _, source := range h.sources {
 		albums, err := h.client.Search(query, source)
 		if err != nil {
 			if h.debug {
