@@ -55,6 +55,7 @@ Edit `.env` with your credentials:
 
 ```env
 TELEGRAM_BOT_TOKEN=your_token_here
+TELEGRAM_ALLOWED_IDS=your_numeric_user_id
 QOBUZ_EMAIL=your_email@example.com
 QOBUZ_PASSWORD=your_token_or_password
 DEEZER_ARL=your_arl_token_here
@@ -128,6 +129,10 @@ If Qobuz download fails:
 ```env
 # Required
 TELEGRAM_BOT_TOKEN=your_bot_token
+# Required: comma-separated Telegram user ids allowed to command the bot.
+# The bot refuses to start without it — it can run in a shared group, where
+# "no list" means everyone in the group can write to your music library.
+TELEGRAM_ALLOWED_IDS=123456789
 
 # Streamrip Credentials
 QOBUZ_EMAIL=user@example.com

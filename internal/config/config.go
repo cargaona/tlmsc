@@ -6,6 +6,7 @@ import (
 
 type Config struct {
 	TelegramToken string
+	AllowedIDs    string
 	StagingPath   string
 	BeetsDir      string
 	Sources       []string
@@ -15,6 +16,7 @@ type Config struct {
 func LoadFromEnv() *Config {
 	cfg := &Config{
 		TelegramToken: getEnv("TELEGRAM_BOT_TOKEN", ""),
+		AllowedIDs:    getEnv("TELEGRAM_ALLOWED_IDS", ""),
 		StagingPath:   getEnv("STAGING_PATH", "/data/staging"),
 		BeetsDir:      getEnv("BEETSDIR", "/config/beets"),
 		Sources:       []string{"qobuz", "deezer"},

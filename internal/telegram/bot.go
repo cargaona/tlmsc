@@ -2,69 +2,134 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
 type Bot struct {
 	api          *tgbotapi.BotAPI
-	updatesChan  tgbotapi.UpdatesChannel
 	handlers     map[string]CommandHandler
 	callbackHdlr CallbackHandler
 	debug        bool
+	allowedUsers map[int64]struct{}
 }
 
-type CommandHandler func(*tgbotapi.Update) error
-type CallbackHandler func(*tgbotapi.Update) error
+type CommandHandler func(*Update) error
+type CallbackHandler func(*Update) error
 
-func NewBot(token string, debug bool) (*Bot, error) {
+// NewBot builds the bot. allowedIDs is a comma-separated list of Telegram user
+// ids; it may not be empty — see main.go for why that is a hard error.
+func NewBot(token string, allowedIDs string, debug bool) (*Bot, error) {
 	api, err := tgbotapi.NewBotAPI(token)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create bot: %w", err)
 	}
-
 	api.Debug = debug
 
+	allowed := make(map[int64]struct{})
+	if err := parseUserIDs(allowedIDs, allowed); err != nil {
+		return nil, fmt.Errorf("TELEGRAM_ALLOWED_IDS: %w", err)
+	}
+
 	return &Bot{
-		api:      api,
-		handlers: make(map[string]CommandHandler),
-		debug:    debug,
+		api:          api,
+		handlers:     make(map[string]CommandHandler),
+		debug:        debug,
+		allowedUsers: allowed,
 	}, nil
 }
 
-// Start begins polling for updates
+func splitAndTrim(raw string) []string {
+	var out []string
+	for _, s := range strings.Split(raw, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// Start polls for updates until the context is cancelled.
+//
+// Hand-rolled rather than GetUpdatesChan because the pinned library drops
+// message_thread_id when it parses; see topics.go. A failed poll is logged and
+// retried instead of returned: this loop is the process, and a network hiccup
+// must not take the bot down.
 func (b *Bot) Start(ctx context.Context) error {
-	u := tgbotapi.NewUpdate(0)
-	u.Timeout = 60
-
-	b.updatesChan = b.api.GetUpdatesChan(u)
-
+	offset := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case update := <-b.updatesChan:
-			if update.Message != nil {
-				// Handle command messages
-				if update.Message.IsCommand() {
-					cmd := update.Message.Command()
-					if handler, ok := b.handlers[cmd]; ok {
-						if err := handler(&update); err != nil && b.debug {
-							fmt.Printf("[telegram] Handler error for command %s: %v\n", cmd, err)
-						}
-					}
-				}
-			} else if update.CallbackQuery != nil {
-				// Handle callback queries
-				if b.callbackHdlr != nil {
-					if err := b.callbackHdlr(&update); err != nil && b.debug {
-						fmt.Printf("[telegram] Callback handler error: %v\n", err)
-					}
-				}
+		default:
+		}
+
+		raws, err := b.poll(offset, 60)
+		if err != nil {
+			fmt.Printf("[telegram] getUpdates failed, retrying in 5s: %v\n", err)
+			if !waitOrDone(ctx, 5e9) {
+				return ctx.Err()
+			}
+			continue
+		}
+
+		for _, raw := range raws {
+			var u Update
+			if err := json.Unmarshal(raw, &u.Update); err != nil {
+				// Skip past it: leaving the offset behind would replay the same
+				// unparseable update forever and the bot would never advance.
+				fmt.Printf("[telegram] undecodable update: %v\n", err)
+				continue
+			}
+			offset = u.UpdateID + 1
+			u.Target = b.dispatch(&u, threadOf(raw))
+		}
+	}
+}
+
+// dispatch routes one update, returning the target it was answered in.
+func (b *Bot) dispatch(u *Update, threadID int) Target {
+	switch {
+	case u.Message != nil:
+		u.Target = Target{ChatID: u.Message.Chat.ID, ThreadID: threadID}
+		if !u.Message.IsCommand() {
+			return u.Target
+		}
+		if u.Message.From == nil || !b.allowed(u.Message.From.ID) {
+			b.deny(u.Target, userIDOf(u.Message.From))
+			return u.Target
+		}
+		if handler, ok := b.handlers[u.Message.Command()]; ok {
+			if err := handler(u); err != nil && b.debug {
+				fmt.Printf("[telegram] handler error for %s: %v\n", u.Message.Command(), err)
+			}
+		}
+
+	case u.CallbackQuery != nil && u.CallbackQuery.Message != nil:
+		u.Target = Target{ChatID: u.CallbackQuery.Message.Chat.ID, ThreadID: threadID}
+		if u.CallbackQuery.From == nil || !b.allowed(u.CallbackQuery.From.ID) {
+			// An alert, not a message: a button press by a stranger should not
+			// leave a line in the topic for everyone else to read.
+			b.AnswerCallbackQuery(u.CallbackQuery.ID, "No estás en la lista de este bot.", true)
+			return u.Target
+		}
+		if b.callbackHdlr != nil {
+			if err := b.callbackHdlr(u); err != nil && b.debug {
+				fmt.Printf("[telegram] callback handler error: %v\n", err)
 			}
 		}
 	}
+	return u.Target
+}
+
+func userIDOf(u *tgbotapi.User) int64 {
+	if u == nil {
+		return 0
+	}
+	return u.ID
 }
 
 // RegisterHandler registers a command handler
@@ -77,12 +142,10 @@ func (b *Bot) RegisterCallbackHandler(handler CallbackHandler) {
 	b.callbackHdlr = handler
 }
 
-// Send sends a message to a chat
-func (b *Bot) Send(msg tgbotapi.Chattable) (tgbotapi.Message, error) {
-	return b.api.Send(msg)
-}
-
-// EditMessageText edits the text of a message
+// EditMessageText edits the text of a message.
+//
+// Edits and deletes address a message by id, so they need no topic: the
+// message already lives in one. Only sends carry message_thread_id.
 func (b *Bot) EditMessageText(chatID int64, messageID int, text string) error {
 	edit := tgbotapi.NewEditMessageText(chatID, messageID, text)
 	edit.ParseMode = tgbotapi.ModeMarkdownV2
@@ -107,15 +170,6 @@ func (b *Bot) AnswerCallbackQuery(callbackID string, text string, alert bool) er
 
 	_, err := b.api.Request(answer)
 	return err
-}
-
-// SendPhoto sends a photo message with caption and inline keyboard
-func (b *Bot) SendPhoto(chatID int64, photoURL string, caption string, markup tgbotapi.InlineKeyboardMarkup) (tgbotapi.Message, error) {
-	photo := tgbotapi.NewPhoto(chatID, tgbotapi.FileURL(photoURL))
-	photo.Caption = caption
-	photo.ParseMode = tgbotapi.ModeMarkdownV2
-	photo.ReplyMarkup = markup
-	return b.api.Send(photo)
 }
 
 // DeleteMessage deletes a message
@@ -145,12 +199,6 @@ func (b *Bot) EditMessageMedia(chatID int64, messageID int, photoURL string, cap
 	}
 	_, err := b.api.Send(edit)
 	return err
-}
-
-// SendChatAction sends a chat action indicator (e.g., "typing", "upload_document")
-func (b *Bot) SendChatAction(chatID int64, action string) {
-	actionMsg := tgbotapi.NewChatAction(chatID, action)
-	b.api.Send(actionMsg)
 }
 
 // SetCommands registers the bot's command menu in Telegram

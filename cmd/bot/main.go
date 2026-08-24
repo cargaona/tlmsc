@@ -23,6 +23,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Refusing to start is deliberate, and matches segundo's router: the bot now
+	// lives in a shared supergroup, and without an allow-list anyone who can see
+	// the group could spend Carlos's download quota and write to his library.
+	// Defaulting to "open" would make that the state nobody notices.
+	if cfg.AllowedIDs == "" {
+		fmt.Println("Error: TELEGRAM_ALLOWED_IDS not set — without an allow-list the bot is open to anyone")
+		os.Exit(1)
+	}
+
 	if cfg.DebugMode {
 		fmt.Println("Debug mode enabled")
 		fmt.Printf("Staging path: %s\n", cfg.StagingPath)
@@ -36,7 +45,7 @@ func main() {
 	}
 
 	// Initialize bot
-	tgBot, err := telegram.NewBot(cfg.TelegramToken, cfg.DebugMode)
+	tgBot, err := telegram.NewBot(cfg.TelegramToken, cfg.AllowedIDs, cfg.DebugMode)
 	if err != nil {
 		fmt.Printf("Error initializing bot: %v\n", err)
 		os.Exit(1)
