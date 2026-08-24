@@ -2,6 +2,7 @@ package streamrip
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,8 +32,18 @@ func (c *Client) Search(query string, source string) ([]Album, error) {
 	// Run: rip search <source> album <query> -o <tmpfile>
 	cmd := exec.Command("rip", "search", source, "album", query, "-o", tmpPath)
 
+	// Capture stderr: streamrip reports WHY it failed there, and without this
+	// every failure collapses into "exit status 1". An expired Deezer ARL, a
+	// missing Qobuz login and a genuine crash all looked identical in the log,
+	// which cost a full investigation to tell apart -- streamrip had printed
+	// "AuthenticationError" the whole time and it was being thrown away.
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("search failed: %w", err)
+		// Tail, not the whole buffer: streamrip prints a boxed Python traceback
+		// and the useful line is the last one.
+		return nil, fmt.Errorf("search failed on %s: %w: %s", source, err, lastLines(stderr.String(), 3))
 	}
 
 	// Read the JSON output file
@@ -107,4 +118,19 @@ func GetStagingFolder(stagingPath string, albumTitle string) string {
 	}, albumTitle)
 
 	return filepath.Join(stagingPath, strings.TrimSpace(sanitized))
+}
+
+// lastLines returns the final n non-empty lines, for error messages that quote
+// a subprocess without pasting its entire traceback into a Telegram message.
+func lastLines(s string, n int) string {
+	var kept []string
+	for _, l := range strings.Split(s, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			kept = append(kept, l)
+		}
+	}
+	if len(kept) > n {
+		kept = kept[len(kept)-n:]
+	}
+	return strings.Join(kept, " | ")
 }
