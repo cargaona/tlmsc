@@ -197,6 +197,7 @@ touches neither rip nor Navidrome, so it is safe as a liveness probe.
 | `POST` | `/api/requests` | `{"source":"deezer","album_id":"302127"}` | `202` with the job; a repeat request for an unfinished album returns the existing job |
 | `GET`  | `/api/jobs` | `?limit=50` (optional, max 500) | `{"jobs":[...]}`, newest first |
 | `POST` | `/api/jobs/{id}/cancel` | | `200` with the canceled job; `409` if it already started; `404` if unknown |
+| `POST` | `/api/jobs/{id}/retry-import` | | `202` with the job, now `importing`; `409` with the reason if it is not a failed import or its files left staging; `404` if unknown |
 | `GET`  | `/api/library/has` | `?artist=...&album=...` | `{"in_library":true}` |
 
 A candidate: `source`, `album_id`, `artist`, `title`, `year`, `track_count`,
@@ -206,7 +207,13 @@ sources that could not be searched, e.g. an expired Deezer ARL.
 A job: `id`, `source`, `album_id`, `artist`, `title`, `year`, `cover_url`,
 `status`, `percent`, `reason`, `created_at`, `updated_at`. Status moves
 `queued` → `downloading` → `importing` → `done`, or ends in `failed` (with a
-`reason`) or `canceled`. Only queued jobs can be canceled. Jobs found
+`reason`) or `canceled`. Only queued jobs can be canceled. A job whose
+album downloaded but failed to import keeps its staging folder, and
+`retry-import` (the web UI's "Retry import" button) runs beets on it again.
+A rip run that leaves no audio files (only `cover.jpg`, as with a free
+Deezer account asked for lossless) fails as a download, quoting rip's
+warnings, and never reaches beets. Import failures say why: beets' own
+output tail, plus a plain reason for a duplicate or an incremental skip. Jobs found
 `downloading` or `importing` at startup were interrupted and are queued again.
 
 ```bash
@@ -218,9 +225,12 @@ curl -s -H "Authorization: Bearer $CRATE_TOKEN" http://localhost:8080/api/jobs
 A download requested from Telegram is the same kind of job and shows up in
 `/api/jobs`; `/queue` in Telegram lists jobs from every client.
 
-The in-library check asks Navidrome's `search3` and matches artist and album
-ignoring case and punctuation, so "Rumours (Remastered)" does not match
-"Rumours". If Navidrome refuses `startScan` (it may, for a non-admin user),
+The in-library check asks Navidrome's `search3` once per artist (reused for a
+minute) and matches artist and album locally, ignoring case and punctuation,
+so "Rumours (Remastered)" does not match "Rumours". A rejected login (Subsonic
+error 40, or Navidrome's "too many failed login attempts") turns library
+checks and rescans off for 10 minutes, with one `[navidrome]` log line,
+instead of tripping Navidrome's login limiter with every search result. If Navidrome refuses `startScan` (it may, for a non-admin user),
 the error is logged with `[navidrome]` and the job still succeeds; Navidrome's
 file watcher normally picks the files up anyway.
 
@@ -251,6 +261,7 @@ behind the same `CRATE_TOKEN` bearer auth as `/api/*`.
 | `request_download` | `source`, `album_id` | the job |
 | `list_jobs` | | the 20 most recent jobs: `job_id`, `status`, `percent`, `reason`, ... |
 | `cancel_job` | `job_id` | the canceled job; an error if it does not exist or already started |
+| `retry_import` | `job_id` | the job, now importing; an error if it is not a failed import or its files left staging |
 | `library_has` | `artist`, `album` | `{"in_library": true}` |
 
 Claude Code:

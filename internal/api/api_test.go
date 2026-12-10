@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"tlmsc/internal/cover"
 	"tlmsc/internal/crate"
@@ -170,4 +171,55 @@ func TestLibraryHas(t *testing.T) {
 	if code != 200 || body["in_library"] != false {
 		t.Errorf("has = %d %v", code, body)
 	}
+}
+
+func TestRetryImport(t *testing.T) {
+	st, err := store.NewStore(filepath.Join(t.TempDir(), "crate.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	folder := t.TempDir()
+	svc := crate.NewService(st, crate.Deps{
+		Folder: func(string, string, time.Time) string { return "" },
+	}, false)
+	srv := httptest.NewServer(NewServer(svc, "").Handler())
+	t.Cleanup(srv.Close)
+
+	failed := &store.Job{Source: "deezer", AlbumID: "1", Artist: "A", Title: "T"}
+	st.Create(failed)
+	st.Update(failed.ID, store.StatusFailed, 100, "Downloaded, but the import failed: beets imported nothing")
+	st.SetFolder(failed.ID, folder)
+	gone := &store.Job{Source: "deezer", AlbumID: "2", Artist: "A", Title: "U"}
+	st.Create(gone)
+	st.Update(gone.ID, store.StatusFailed, 100, "Downloaded, but the import failed: beets imported nothing")
+	queued := &store.Job{Source: "deezer", AlbumID: "3"}
+	st.Create(queued)
+
+	path := func(id int64) string { return "/api/jobs/" + strconv.FormatInt(id, 10) + "/retry-import" }
+	if code, body := do(t, srv, "POST", path(failed.ID), "", ""); code != 202 || body["status"] != "importing" {
+		t.Errorf("retry = %d %v", code, body)
+	}
+	if code, body := do(t, srv, "POST", path(gone.ID), "", ""); code != 409 || !strings.Contains(body["error"].(string), "no longer in staging") {
+		t.Errorf("retry without folder = %d %v", code, body)
+	}
+	if code, body := do(t, srv, "POST", path(queued.ID), "", ""); code != 409 || !strings.Contains(body["error"].(string), "only failed") {
+		t.Errorf("retry of queued = %d %v", code, body)
+	}
+	if code, _ := do(t, srv, "POST", path(9999), "", ""); code != 404 {
+		t.Errorf("missing job = %d, want 404", code)
+	}
+	if code, _ := do(t, srv, "POST", "/api/jobs/x/retry-import", "", ""); code != 400 {
+		t.Errorf("bad id = %d, want 400", code)
+	}
+
+	// The retry runs in the background and finishes.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if j, _ := st.Get(failed.ID); j.Status == store.StatusDone {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Error("retried import never finished")
 }

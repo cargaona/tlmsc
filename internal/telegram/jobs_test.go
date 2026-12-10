@@ -21,6 +21,7 @@ func TestJobStatusText(t *testing.T) {
 		"done nothing": {store.StatusDone, "Downloaded; nothing new.", 100, "Downloaded; nothing new\\."},
 		"failed":       {store.StatusFailed, "Download failed: login (expired)", 0, "login \\(expired\\)"},
 		"canceled":     {store.StatusCanceled, "", 0, "Canceled"},
+		"import fail":  {store.StatusFailed, "Downloaded, but the import failed: beets imported nothing", 100, "Use /import to retry\\."},
 	}
 	for name, c := range cases {
 		j := base

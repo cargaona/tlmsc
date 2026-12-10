@@ -27,4 +27,5 @@
     {{end}}
   </div>
   {{if eq .Status "queued"}}<button type="button" class="btn ghost small" hx-post="/jobs/{{.ID}}/cancel" hx-target="#queue" hx-swap="outerHTML" aria-label="Cancel {{.Title}}">Cancel</button>{{end}}
+  {{if and (eq .Status "failed") (eq .Percent 100)}}<button type="button" class="btn ghost small" hx-post="/jobs/{{.ID}}/retry-import" hx-target="#queue" hx-swap="outerHTML" aria-label="Retry import of {{.Title}}">Retry import</button>{{end}}
 </li>{{end}}

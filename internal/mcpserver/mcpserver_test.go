@@ -123,7 +123,7 @@ func TestListTools(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"cancel_job", "library_has", "list_jobs", "request_download", "search_release"}
+	want := []string{"cancel_job", "library_has", "list_jobs", "request_download", "retry_import", "search_release"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)
 	}
@@ -199,6 +199,7 @@ func TestToolErrors(t *testing.T) {
 		{"request_download", map[string]any{"source": "napster", "album_id": "1"}, "unknown source"},
 		{"request_download", map[string]any{"source": "deezer", "album_id": "--config"}, "invalid album id"},
 		{"cancel_job", map[string]any{"job_id": 4242}, "no job"},
+		{"retry_import", map[string]any{"job_id": 4242}, "no job"},
 		{"library_has", map[string]any{"artist": "down", "album": "x"}, "library check failed"},
 		{"library_has", map[string]any{"artist": "", "album": "x"}, "required"},
 	}
@@ -294,5 +295,28 @@ func TestHTTPAuth(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("/api/jobs = %d", resp.StatusCode)
+	}
+}
+
+func TestRetryImport(t *testing.T) {
+	svc, st := newTestService(t)
+	cs := connect(t, svc)
+
+	failed := &store.Job{Source: "deezer", AlbumID: "1", Artist: "A", Title: "T"}
+	st.Create(failed)
+	st.Update(failed.ID, store.StatusFailed, 100, "Downloaded, but the import failed: beets imported nothing")
+	st.SetFolder(failed.ID, t.TempDir())
+
+	var job Job
+	call(t, cs, "retry_import", map[string]any{"job_id": failed.ID}, &job)
+	if job.ID != failed.ID || job.Status != store.StatusImporting {
+		t.Errorf("retry_import = %+v", job)
+	}
+
+	queued := &store.Job{Source: "deezer", AlbumID: "2"}
+	st.Create(queued)
+	res := call(t, cs, "retry_import", map[string]any{"job_id": queued.ID}, nil)
+	if !res.IsError || !strings.Contains(errorText(res), "only failed") {
+		t.Errorf("retry_import of queued: %v %q", res.IsError, errorText(res))
 	}
 }

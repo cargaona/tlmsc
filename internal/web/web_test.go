@@ -229,6 +229,9 @@ func TestQueueRendersEachStatus(t *testing.T) {
 	if n := strings.Count(body, "/cancel"); n != 1 {
 		t.Errorf("%d Cancel buttons, want 1 (queued only)", n)
 	}
+	if strings.Contains(body, "Retry import") {
+		t.Error("a failed download offers Retry import")
+	}
 
 	// Cancel answers with the refreshed queue.
 	rec = e.do(htmx(httptest.NewRequest("POST", "/jobs/6/cancel", nil)))
@@ -246,6 +249,28 @@ func TestQueueRendersEachStatus(t *testing.T) {
 	rec = e.do(htmx(httptest.NewRequest("GET", "/queue", nil)))
 	if strings.Contains(rec.Body.String(), "every 3s") {
 		t.Error("queue polls with nothing active")
+	}
+}
+
+func TestRetryImportButton(t *testing.T) {
+	e := newTestEnv(t, "", nil)
+	j := &store.Job{Source: "deezer", AlbumID: "1", Artist: "Artist", Title: "Album"}
+	e.store.Create(j)
+	e.store.Update(j.ID, store.StatusFailed, 100, "Downloaded, but the import failed: beets imported nothing")
+	e.store.SetFolder(j.ID, t.TempDir())
+
+	body := e.do(htmx(httptest.NewRequest("GET", "/queue", nil))).Body.String()
+	mustContain(t, body, `hx-post="/jobs/1/retry-import"`, "Retry import")
+	if strings.Contains(body, "/import to retry") {
+		t.Error("the UI still says to use /import")
+	}
+
+	body = e.do(htmx(httptest.NewRequest("POST", "/jobs/1/retry-import", nil))).Body.String()
+	if strings.Contains(body, "Retry import") {
+		t.Error("a job being retried still offers Retry import")
+	}
+	if got, _ := e.store.Get(j.ID); got.Status == store.StatusFailed {
+		t.Errorf("job still failed: %+v", got)
 	}
 }
 

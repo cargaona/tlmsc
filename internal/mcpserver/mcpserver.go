@@ -25,6 +25,7 @@ const maxJobs = 20
 const instructions = "Crate downloads albums into a music library. " +
 	"Use search_release to find an album, then request_download with its source and album_id. " +
 	"Follow progress with list_jobs; cancel_job only works while a job is still queued. " +
+	"If a job failed after downloading, retry_import runs the import again. " +
 	"library_has checks whether the library already holds an album."
 
 // Album is one search_release result.
@@ -83,6 +84,11 @@ type CancelInput struct {
 	JobID int64 `json:"job_id" jsonschema:"job_id from request_download or list_jobs"`
 }
 
+// RetryImportInput is retry_import's argument.
+type RetryImportInput struct {
+	JobID int64 `json:"job_id" jsonschema:"job_id of a failed job from list_jobs"`
+}
+
 // LibraryHasInput is library_has' arguments.
 type LibraryHasInput struct {
 	Artist string `json:"artist"`
@@ -99,7 +105,7 @@ type tools struct {
 	crate *crate.Service
 }
 
-// NewServer builds the MCP server with Crate's five tools.
+// NewServer builds the MCP server with Crate's six tools.
 func NewServer(svc *crate.Service) *mcp.Server {
 	t := &tools{crate: svc}
 	server := mcp.NewServer(&mcp.Implementation{Name: "crate", Version: "1.0.0"}, &mcp.ServerOptions{
@@ -121,6 +127,10 @@ func NewServer(svc *crate.Service) *mcp.Server {
 		Name:        "cancel_job",
 		Description: "Cancel a download job that is still queued. Jobs already downloading cannot be canceled.",
 	}, t.cancelJob)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "retry_import",
+		Description: "Run the library import again for a failed job whose album was downloaded and is still in staging. Returns the job, now importing; follow it with list_jobs.",
+	}, t.retryImport)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "library_has",
 		Description: "Check whether the music library already holds an album, by artist and album title.",
@@ -218,6 +228,23 @@ func (t *tools) cancelJob(_ context.Context, _ *mcp.CallToolRequest, in CancelIn
 	}
 	if job.Status != store.StatusCanceled {
 		return nil, Job{}, fmt.Errorf("job %d is %s; only queued jobs can be canceled", job.ID, job.Status)
+	}
+	return nil, toJob(job), nil
+}
+
+func (t *tools) retryImport(_ context.Context, _ *mcp.CallToolRequest, in RetryImportInput) (*mcp.CallToolResult, Job, error) {
+	job, err := t.crate.RetryImport(in.JobID)
+	if err != nil {
+		return nil, Job{}, internal("retry_import", err)
+	}
+	if job == nil {
+		return nil, Job{}, fmt.Errorf("no job with id %d", in.JobID)
+	}
+	if job.Status == store.StatusFailed {
+		return nil, Job{}, fmt.Errorf("job %d cannot retry its import: %s", job.ID, job.Reason)
+	}
+	if job.Status != store.StatusImporting {
+		return nil, Job{}, fmt.Errorf("job %d is %s; only failed jobs can retry their import", job.ID, job.Status)
 	}
 	return nil, toJob(job), nil
 }

@@ -36,6 +36,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/requests", s.handleRequest)
 	api.HandleFunc("GET /api/jobs", s.handleJobs)
 	api.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancel)
+	api.HandleFunc("POST /api/jobs/{id}/retry-import", s.handleRetryImport)
 	api.HandleFunc("GET /api/library/has", s.handleLibraryHas)
 
 	mux := http.NewServeMux()
@@ -164,6 +165,35 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, job)
+}
+
+// handleRetryImport re-runs the import of a failed job whose download is
+// still in staging. It answers 202 with the job, now importing, or 409 with
+// the job and why it could not be retried.
+func (s *Server) handleRetryImport(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "id must be an integer")
+		return
+	}
+	job, err := s.crate.RetryImport(id)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	if job == nil {
+		writeError(w, http.StatusNotFound, "no such job")
+		return
+	}
+	if job.Status != store.StatusImporting {
+		msg := "only failed jobs can retry their import"
+		if job.Status == store.StatusFailed {
+			msg = job.Reason
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{"error": msg, "job": job})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, job)
 }
 
 func (s *Server) handleLibraryHas(w http.ResponseWriter, r *http.Request) {
