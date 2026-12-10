@@ -15,6 +15,7 @@ A lightweight Go service ("Crate") that searches for albums on Qobuz and Deezer,
 - 🌐 **JSON API** - Search, request, list and cancel jobs over HTTP (see [API](#api))
 - 🤖 **MCP** - The same tools for agents at `/mcp` (see [Use from agents](#use-from-agents))
 - 📚 **Navidrome** - Marks albums already in the library, and asks Navidrome to rescan after each import
+- 📥 **Inbox** - New releases, weekly picks and friends' favourites from ListenBrainz, one tap to get (see [Inbox](#inbox))
 
 ## Architecture
 
@@ -152,10 +153,22 @@ NAVIDROME_URL=http://navidrome:4533
 NAVIDROME_USER=crate
 NAVIDROME_PASSWORD=secret
 
+# ListenBrainz inbox (optional; see "Inbox" below). Empty user = off.
+LISTENBRAINZ_USER=your_listenbrainz_name
+LISTENBRAINZ_TOKEN=                  # secret; optional, the data read is public
+LISTENBRAINZ_FOLLOW=contre95         # comma-separated users whose week you want to see
+LISTENBRAINZ_AUTO_PER_DAY=5          # fresh releases fetched without asking, per 24 h; 0 = never
+
 # Streamrip Credentials
 QOBUZ_EMAIL=user@example.com
 QOBUZ_PASSWORD=md5_hash_or_token
 DEEZER_ARL=arl_token
+
+# Web Push (optional). All three must be set, otherwise push is off: no
+# notifications toggle in the UI, and one "[push] ... disabled" log line.
+VAPID_PUBLIC_KEY=                    # base64url, 65-byte uncompressed P-256 point
+VAPID_PRIVATE_KEY=                   # base64url, 32-byte raw P-256 scalar (a secret)
+VAPID_SUBJECT=mailto:you@example.com # or an https: URL; push services may use it to reach you
 
 # Optional (defaults shown)
 STAGING_PATH=/data/staging
@@ -176,13 +189,57 @@ installs it as a standalone app.
 With `CRATE_TOKEN` set, `/login` asks for the token once and sets an HttpOnly,
 Secure, SameSite=Lax cookie for 180 days. The cookie holds an expiry and an
 HMAC keyed by the token, never the token itself, so changing the token signs
-everyone out. The cookie only opens the UI, not `/api/*`. Form posts from
+everyone out. The cookie only opens the UI, not `/api/*` (except the push
+subscription routes, below). Form posts from
 another site are refused (Go's `http.CrossOriginProtection`: `Sec-Fetch-Site`
 or `Origin` must be same-origin). Because the cookie is `Secure`, sign-in
 needs https (or `localhost`).
 
 htmx 2.0.11 is vendored in `internal/web/static/` (0BSD); there is no
 JavaScript build.
+
+### Push notifications
+
+With the three `VAPID_*` variables set, the queue panel gets a **Notify me**
+toggle. It registers a service worker (`/sw.js`, root scope), asks for
+permission, subscribes with the VAPID public key and posts the subscription
+to `POST /api/push/subscribe` (`DELETE /api/push/subscribe` or
+`POST /api/push/unsubscribe` with `{"endpoint"}` undoes it). These two routes
+take the web session cookie as well as the bearer token, and refuse
+cross-site posts. Subscriptions live in SQLite (`push_subscriptions`); one
+the push service answers 404 or 410 for is deleted.
+
+Crate then sends:
+
+- **album imported**: "Artist – Title", "in your library", with the cover;
+- **job failed**: "Failed: Artist – Title" and the reason, truncated;
+- **source down**: `crate.Service.NotifySourceDown(source, reason)`, once per
+  outage until `NotifySourceUp(source)`, for a source-health check to call.
+
+Tapping a notification opens Crate. Messages are encrypted per RFC 8291
+(aes128gcm) and signed with a VAPID JWT per RFC 8292, with the standard
+library only; they are kept by the push service for a day (`TTL: 86400`).
+
+Generate a key pair once and keep it (a new pair invalidates every existing
+subscription; the private key is a secret):
+
+```bash
+go run ./cmd/bot -gen-vapid
+# or, from the image, without credentials or rip:
+docker run --rm --entrypoint /app/tlmsc-bot ghcr.io/cargaona/tlmsc:latest -gen-vapid
+```
+
+It prints `VAPID_PUBLIC_KEY=...` and `VAPID_PRIVATE_KEY=...`. Keys from other
+web-push tools (`npx web-push generate-vapid-keys`) are the same format.
+
+**iPhone:** Web Push needs iOS 16.4 or later and only works in the
+home-screen app: open https://crate.charlei.lat in Safari, Share → Add to
+Home Screen, then open Crate from the icon and tap **Notify me** there. In
+Safari itself the toggle is replaced by a hint saying so. iOS shows the app
+icon on notifications; the cover may not appear. Push needs the page served
+over https. Crate must reach the push service outbound
+(`web.push.apple.com` for an iPhone); the phone gets the message from Apple,
+so it arrives even when WireGuard is off (opening Crate still needs it).
 
 ## API
 
@@ -199,6 +256,9 @@ touches neither rip nor Navidrome, so it is safe as a liveness probe.
 | `POST` | `/api/jobs/{id}/cancel` | | `200` with the canceled job; `409` if it already started; `404` if unknown |
 | `POST` | `/api/jobs/{id}/retry-import` | | `202` with the job, now `importing`; `409` with the reason if it is not a failed job, or its folder or audio cannot be found in staging; `404` if unknown |
 | `GET`  | `/api/library/has` | `?artist=...&album=...` | `{"in_library":true}` |
+| `GET`  | `/api/inbox` | `?state=new` (default; also `accepted`, `dismissed`, `auto`, `all`) | `{"items":[...],"new":3}`, newest first |
+| `POST` | `/api/inbox/{id}/accept` | | `202` with `{"item","job"}`; `409` with the reason if it is not new or has no Deezer match; `404` if unknown |
+| `POST` | `/api/inbox/{id}/dismiss` | | `200` with `{"item"}`; `409` if it is not new; `404` if unknown |
 
 A candidate: `source`, `album_id`, `artist`, `title`, `year`, `track_count`,
 `cover_url` (the last three when known) and `in_library`. `warnings` explains
@@ -236,6 +296,44 @@ instead of tripping Navidrome's login limiter with every search result. If Navid
 the error is logged with `[navidrome]` and the job still succeeds; Navidrome's
 file watcher normally picks the files up anyway.
 
+## Inbox
+
+With `LISTENBRAINZ_USER` set, Crate keeps an inbox of albums to consider,
+fed by [ListenBrainz](https://listenbrainz.org). It looks a minute after
+start and then every 6 hours (never two runs at once):
+
+- **New releases** (`fresh`): albums and EPs from the last 14 days by
+  artists you listen to (`GET /1/user/{user}/fresh_releases`). These are
+  requested on their own, up to `LISTENBRAINZ_AUTO_PER_DAY` in any 24
+  hours (state `auto`; they show up in the queue like any other job); the
+  rest wait in the inbox.
+- **Weekly picks** (`weekly`): the albums of your latest *Weekly
+  Exploration* playlist (`GET /1/user/{user}/playlists/createdfor`, then
+  `GET /1/playlist/{mbid}`), tracks rolled up by release MBID or by artist
+  and album name.
+- **Friends** (`friend:<user>`, each of `LISTENBRAINZ_FOLLOW`): albums they
+  played at least 3 times in the last 7 days (`GET /1/user/{user}/listens`).
+
+Each suggestion is matched to a Deezer album through the normal search
+(about one search a second): the artist must match, and an exact title
+beats one that only matches without "(Deluxe Edition)" and the like. An
+album with no match is still shown but cannot be accepted. Albums the
+library already has (when Navidrome is configured) or that already have a
+job are skipped, and the inbox holds each album once (artist and title
+compared ignoring case and punctuation).
+
+In the web UI the Inbox tab (the Inbox button on a wide screen) shows the
+new items as cover cards with where they came from, ✓ to get one and ✕ to
+dismiss it; the badge counts what is waiting. The same is available as
+`/api/inbox` and the `inbox_*` MCP tools.
+
+| Variable | Default | |
+|----------|---------|---|
+| `LISTENBRAINZ_USER` | empty | your ListenBrainz name; empty turns the inbox feed off (one log line) |
+| `LISTENBRAINZ_TOKEN` | empty | **secret**; sent as `Authorization: Token ...` when set. Not needed: everything read is public |
+| `LISTENBRAINZ_FOLLOW` | `contre95` | comma-separated users to follow; set it empty to follow nobody |
+| `LISTENBRAINZ_AUTO_PER_DAY` | `5` | automatic requests per rolling 24 hours; `0` turns them off |
+
 ### Docker Compose
 
 See `docker-compose.yaml` for volume mounts and networking options.
@@ -265,6 +363,9 @@ behind the same `CRATE_TOKEN` bearer auth as `/api/*`.
 | `cancel_job` | `job_id` | the canceled job; an error if it does not exist or already started |
 | `retry_import` | `job_id` | the job, now importing; an error if it is not a failed job or its files left staging |
 | `library_has` | `artist`, `album` | `{"in_library": true}` |
+| `inbox_list` | `state` (optional, default `new`) | `items` (`inbox_id`, `origin`, `artist`, `title`, `release_date`, `deezer_id`, `state`, `job_id`, ...) |
+| `inbox_accept` | `inbox_id` | the item, now `accepted`, and its job; an error if it is not new or has no Deezer match |
+| `inbox_dismiss` | `inbox_id` | the item, now `dismissed` |
 
 Claude Code:
 

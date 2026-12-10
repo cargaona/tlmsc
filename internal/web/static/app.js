@@ -1,16 +1,22 @@
-// Crate: tab switching on narrow screens. Everything else is htmx.
+// Crate: tab switching (the bottom tabs on narrow screens, the Inbox
+// button on wide ones). Everything else is htmx.
 (function () {
   "use strict";
   function show(tab) {
     document.body.dataset.tab = tab;
-    document.querySelectorAll(".tab").forEach(function (b) {
+    document.querySelectorAll(".tab, .nav-inbox").forEach(function (b) {
       b.setAttribute("aria-pressed", String(b.dataset.tab === tab));
     });
     window.scrollTo(0, 0);
+    // Opening the inbox fetches it fresh.
+    if (tab === "inbox" && window.htmx) window.htmx.trigger(document.body, "inbox-open");
   }
   document.addEventListener("click", function (e) {
     var b = e.target.closest(".tab");
     if (b) show(b.dataset.tab);
+    // The wide-screen Inbox button toggles back to the search results.
+    var n = e.target.closest(".nav-inbox");
+    if (n) show(document.body.dataset.tab === "inbox" ? "search" : "inbox");
   });
   // A new search always lands on the results.
   document.addEventListener("submit", function (e) {

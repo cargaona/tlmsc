@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"tlmsc/internal/crate"
+	"tlmsc/internal/push"
 	"tlmsc/internal/store"
 )
 
@@ -51,15 +52,20 @@ type Server struct {
 	tmpl  *template.Template
 	// now is the clock, swappable in tests.
 	now func() time.Time
+	// push is nil when Web Push is not configured.
+	push *push.Service
 }
 
 // NewServer builds the UI. An empty token leaves it open, like the API.
 func NewServer(svc *crate.Service, token string, debug bool) *Server {
 	tmpl := template.Must(template.New("").Funcs(template.FuncMap{
-		"sourceName": sourceName,
-		"statusName": statusName,
-		"ago":        ago,
-		"card":       newCardData,
+		"sourceName":  sourceName,
+		"statusName":  statusName,
+		"ago":         ago,
+		"card":        newCardData,
+		"originName":  originName,
+		"inboxCard":   func(it store.InboxItem) inboxCardData { return inboxCardData{InboxItem: it} },
+		"inboxBadges": func(n int, oob bool) badgeData { return badgeData{N: n, OOB: oob} },
 	}).ParseFS(templateFS, "templates/*.html"))
 	return &Server{crate: svc, token: token, debug: debug, tmpl: tmpl, now: time.Now}
 }
@@ -92,6 +98,10 @@ func (s *Server) Handler(next http.Handler) http.Handler {
 	mux.Handle("GET /queue", protect(s.requireSession(s.handleQueue)))
 	mux.Handle("POST /jobs/{id}/cancel", protect(s.requireSession(s.handleCancel)))
 	mux.Handle("POST /jobs/{id}/retry-import", protect(s.requireSession(s.handleRetryImport)))
+	mux.Handle("GET /inbox", protect(s.requireSession(s.handleInbox)))
+	mux.Handle("POST /inbox/{id}/accept", protect(s.requireSession(s.handleInboxAccept)))
+	mux.Handle("POST /inbox/{id}/dismiss", protect(s.requireSession(s.handleInboxDismiss)))
+	s.pushRoutes(mux, protect)
 	mux.Handle("GET /login", protect(s.handleLoginPage))
 	mux.Handle("POST /login", protect(s.handleLogin))
 	mux.Handle("POST /logout", protect(s.handleLogout))
@@ -154,8 +164,13 @@ type pageData struct {
 	Results  resultsData
 	Queue    queueData
 	LoggedIn bool
+	// PushKey is the VAPID public key; empty hides the notifications toggle.
+	PushKey string
 	// Skeletons is how many placeholder cards the loading state shows.
 	Skeletons []int
+	// Tab is the section shown first on a phone: search, queue or inbox.
+	Tab   string
+	Inbox inboxData
 }
 
 // resultsData is the search results fragment.
@@ -211,7 +226,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, query string) {
-	data := pageData{Query: query, Queue: s.queue(), LoggedIn: s.token != "", Skeletons: make([]int, 6)}
+	data := pageData{Query: query, Queue: s.queue(), LoggedIn: s.token != "", Skeletons: make([]int, 6),
+		Tab: "search", Inbox: s.inbox(), PushKey: s.pushKey()}
 	if query != "" {
 		data.Searched = true
 		data.Results = s.search(query)

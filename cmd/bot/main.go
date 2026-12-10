@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"os"
@@ -17,8 +18,10 @@ import (
 	"tlmsc/internal/cover"
 	"tlmsc/internal/crate"
 	"tlmsc/internal/download"
+	"tlmsc/internal/listenbrainz"
 	"tlmsc/internal/mcpserver"
 	"tlmsc/internal/navidrome"
+	"tlmsc/internal/push"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 	"tlmsc/internal/telegram"
@@ -26,6 +29,13 @@ import (
 )
 
 func main() {
+	genVAPID := flag.Bool("gen-vapid", false, "print a fresh VAPID key pair for Web Push and exit")
+	flag.Parse()
+	if *genVAPID {
+		printVAPIDKeys()
+		return
+	}
+
 	// Load configuration
 	cfg := config.LoadFromEnv()
 
@@ -82,6 +92,8 @@ func main() {
 		Rescan:   library.StartScan,
 	}, cfg.DebugMode)
 
+	pusher := startPush(cfg, jobStore, svc)
+
 	// Setup context for graceful shutdown
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -112,6 +124,9 @@ func main() {
 		}
 	}()
 
+	// The ListenBrainz inbox, if configured.
+	startInbox(ctx, &wg, cfg, svc)
+
 	// Start the HTTP API
 	if cfg.CrateToken == "" {
 		fmt.Println("[crate] CRATE_TOKEN not set: API, MCP and web UI are unauthenticated")
@@ -121,7 +136,7 @@ func main() {
 	apiServer := api.NewServer(svc, cfg.CrateToken)
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", apiServer.RequireToken(mcpserver.NewHandler(svc)))
-	mux.Handle("/", web.NewServer(svc, cfg.CrateToken, cfg.DebugMode).Handler(apiServer.Handler()))
+	mux.Handle("/", web.NewServer(svc, cfg.CrateToken, cfg.DebugMode).WithPush(pusher).Handler(apiServer.Handler()))
 	server := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           mux,
@@ -199,4 +214,53 @@ func startTelegram(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, 
 		}
 	}()
 	return tgBot
+}
+
+// startInbox runs the scheduler that fills the inbox from ListenBrainz. An
+// empty LISTENBRAINZ_USER turns the feature off.
+func startInbox(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, svc *crate.Service) {
+	if cfg.ListenBrainzUser == "" {
+		fmt.Println("[inbox] LISTENBRAINZ_USER not set: ListenBrainz inbox disabled")
+		return
+	}
+	lb := listenbrainz.NewClient("", cfg.ListenBrainzToken)
+	runner := crate.NewInboxRunner(svc, crate.InboxOptions{
+		Feeds:      crate.ListenBrainzFeeds(lb, cfg.ListenBrainzUser, cfg.ListenBrainzFollow),
+		AutoPerDay: cfg.ListenBrainzAutoPerDay,
+	})
+	fmt.Printf("[inbox] ListenBrainz inbox for %s, following %v, up to %d auto request(s) a day\n",
+		cfg.ListenBrainzUser, cfg.ListenBrainzFollow, cfg.ListenBrainzAutoPerDay)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		runner.Run(ctx)
+	}()
+}
+
+// startPush sets up Web Push and hooks it to job changes. It returns nil,
+// with one log line, when push is not configured or the keys are bad: a
+// broken notification setup must not stop downloads.
+func startPush(cfg *config.Config, st *store.Store, svc *crate.Service) *push.Service {
+	if !cfg.PushEnabled() {
+		fmt.Println("[push] VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY or VAPID_SUBJECT not set: push notifications disabled")
+		return nil
+	}
+	pusher, err := push.NewService(st, cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey, cfg.VAPIDSubject, cfg.DebugMode)
+	if err != nil {
+		fmt.Printf("[push] Bad VAPID configuration (%v): push notifications disabled\n", err)
+		return nil
+	}
+	svc.SetNotifier(pusher.Notify)
+	fmt.Println("[push] Web Push notifications enabled")
+	return pusher
+}
+
+// printVAPIDKeys prints a new key pair in the form the env vars take.
+func printVAPIDKeys() {
+	pub, priv, err := push.GenerateKeys()
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	fmt.Printf("VAPID_PUBLIC_KEY=%s\nVAPID_PRIVATE_KEY=%s\n", pub, priv)
 }

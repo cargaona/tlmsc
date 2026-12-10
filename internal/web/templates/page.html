@@ -23,8 +23,9 @@
 <title>{{if .Query}}{{.Query}} · {{end}}Crate</title>
 <script src="/static/htmx.min.js" defer></script>
 <script src="/static/app.js" defer></script>
+{{if .PushKey}}<script src="/static/push.js" defer></script>{{end}}
 </head>
-<body data-tab="search">
+<body data-tab="{{.Tab}}">
 <header class="topbar">
   <div class="topbar-inner">
     <a class="brand" href="/" aria-label="Crate home">{{template "logo"}}<span>Crate</span></a>
@@ -37,6 +38,7 @@
              enterkeyhint="search" aria-label="Search albums" required>
       <button type="submit" class="btn primary search-go">Search</button>
     </form>
+    <button type="button" class="nav-inbox btn ghost" data-tab="inbox" aria-pressed="{{if eq .Tab "inbox"}}true{{else}}false{{end}}">Inbox{{template "inbox-count-top" (inboxBadges .Inbox.New false)}}</button>
   </div>
 </header>
 
@@ -51,21 +53,31 @@
     <div id="results">{{if .Searched}}{{template "results" .Results}}{{else}}{{template "empty"}}{{end}}</div>
   </main>
 
+  <div class="inbox-wrap">{{template "inbox" .Inbox}}</div>
+
   <aside class="queue-panel" aria-labelledby="queue-heading">
     <div class="panel-head">
       <h2 id="queue-heading">Queue</h2>
-      {{if .LoggedIn}}<form method="post" action="/logout"><button class="btn ghost small" type="submit">Sign out</button></form>{{end}}
+      <div class="panel-actions">
+        {{if .PushKey}}<button id="push-toggle" class="btn ghost small" type="button" data-key="{{.PushKey}}" aria-pressed="false" hidden>Notify me</button>{{end}}
+        {{if .LoggedIn}}<form method="post" action="/logout"><button class="btn ghost small" type="submit">Sign out</button></form>{{end}}
+      </div>
     </div>
+    {{if .PushKey}}<p id="push-hint" class="push-hint" role="status" hidden></p>{{end}}
     {{template "queue" .Queue}}
   </aside>
 </div>
 
 <nav class="tabs" aria-label="Sections">
-  <button type="button" class="tab" data-tab="search" aria-pressed="true">
+  <button type="button" class="tab" data-tab="search" aria-pressed="{{if eq .Tab "search"}}true{{else}}false{{end}}">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
     <span>Search</span>
   </button>
-  <button type="button" class="tab" data-tab="queue" aria-pressed="false">
+  <button type="button" class="tab" data-tab="inbox" aria-pressed="{{if eq .Tab "inbox"}}true{{else}}false{{end}}">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13l2.5-8h11L20 13v6H4z M4 13h5l1 2h4l1-2h5" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/></svg>
+    <span>Inbox</span>{{template "inbox-count" (inboxBadges .Inbox.New false)}}
+  </button>
+  <button type="button" class="tab" data-tab="queue" aria-pressed="{{if eq .Tab "queue"}}true{{else}}false{{end}}">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
     <span>Queue</span>{{template "count" .Queue}}
   </button>
