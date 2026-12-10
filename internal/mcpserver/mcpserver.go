@@ -27,7 +27,8 @@ const instructions = "Crate downloads albums into a music library. " +
 	"Follow progress with list_jobs; cancel_job only works while a job is still queued. " +
 	"If a job failed and its album is in staging, retry_import runs the import again. " +
 	"library_has checks whether the library already holds an album. " +
-	"inbox_list shows albums suggested by ListenBrainz; inbox_accept downloads one, inbox_dismiss hides it."
+	"inbox_list shows albums suggested by ListenBrainz; inbox_accept downloads one, inbox_dismiss hides it. " +
+	"If downloads fail, source_status says whether the Deezer login, Soulseek or Navidrome is down."
 
 // Album is one search_release result.
 type Album struct {
@@ -149,6 +150,7 @@ func NewServer(svc *crate.Service) *mcp.Server {
 		Name:        "inbox_dismiss",
 		Description: "Hide a new inbox album for good.",
 	}, t.inboxDismiss)
+	mcp.AddTool(server, &mcp.Tool{Name: "source_status", Description: sourceStatusDescription}, t.sourceStatus)
 	return server
 }
 

@@ -15,6 +15,7 @@ import (
 	"tlmsc/internal/beets"
 	"tlmsc/internal/cover"
 	"tlmsc/internal/download"
+	"tlmsc/internal/health"
 	"tlmsc/internal/slskd"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
@@ -98,6 +99,9 @@ type Deps struct {
 	// fetches the album into a staging folder and returns that folder. Its
 	// errors are only logged; the job then falls back to Download.
 	Soulseek func(album slskd.Album, progress func(percent int)) (string, error)
+	// Health is the source-health checker; nil means no checks, and no job
+	// fails fast.
+	Health *health.Checker
 }
 
 // Service owns the job store and the single download worker.
@@ -439,6 +443,9 @@ func (s *Service) process(job *store.Job) {
 		return
 	}
 	if !started {
+		return
+	}
+	if s.failFast(job) {
 		return
 	}
 	fmt.Printf("[crate] Job %d: downloading %s %s\n", job.ID, job.Source, job.AlbumID)

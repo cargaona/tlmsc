@@ -69,6 +69,8 @@ func NewServer(svc *crate.Service, token string, debug bool) *Server {
 		"originName":  originName,
 		"inboxCard":   func(it store.InboxItem) inboxCardData { return inboxCardData{InboxItem: it} },
 		"inboxBadges": func(n int, oob bool) badgeData { return badgeData{N: n, OOB: oob} },
+		// sourceProblems feeds the source-health banner on every full page.
+		"sourceProblems": svc.SourceProblems,
 	}).ParseFS(templateFS, "templates/*.html"))
 	return &Server{crate: svc, token: token, debug: debug, tmpl: tmpl, now: time.Now}
 }
