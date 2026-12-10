@@ -37,6 +37,9 @@ type Config struct {
 	// ListenBrainzAutoPerDay caps fresh releases requested without asking,
 	// per rolling 24 hours; 0 turns that off.
 	ListenBrainzAutoPerDay int
+
+	// Health holds the source-health checks' settings.
+	Health Health
 }
 
 func LoadFromEnv() *Config {
@@ -60,6 +63,8 @@ func LoadFromEnv() *Config {
 		ListenBrainzToken:      getEnv("LISTENBRAINZ_TOKEN", ""),
 		ListenBrainzFollow:     sources(getEnv("LISTENBRAINZ_FOLLOW", "contre95")),
 		ListenBrainzAutoPerDay: nonNegativeInt(getEnv("LISTENBRAINZ_AUTO_PER_DAY", "5"), 5),
+
+		Health: loadHealth(),
 	}
 
 	return cfg
