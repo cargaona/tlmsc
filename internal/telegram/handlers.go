@@ -282,11 +282,15 @@ func (h *Handlers) HandleSearch(update *Update) error {
 
 	// Search on all sources
 	var allAlbums []albumResult
+	var authNotes []string
 	for _, source := range h.sources {
 		albums, err := h.client.Search(query, source)
 		if err != nil {
 			if h.debug {
 				fmt.Printf("[handlers] Search failed for %s: %v\n", source, err)
+			}
+			if streamrip.AuthFailure(err.Error()) {
+				authNotes = append(authNotes, "⚠️ "+escapeMarkdownV2(streamrip.AuthFailureMessage(source)))
 			}
 			continue
 		}
@@ -304,6 +308,12 @@ func (h *Handlers) HandleSearch(update *Update) error {
 		if len(allAlbums) >= maxResults {
 			break
 		}
+	}
+
+	// A dead provider login is the admin's to fix: say so plainly instead of
+	// letting it pass for an empty result.
+	if len(authNotes) > 0 {
+		h.bot.SendText(t, strings.Join(authNotes, "\n"), nil)
 	}
 
 	// If no results found
@@ -726,6 +736,9 @@ func (h *Handlers) UpdateDownloadMessage(job *streamrip.DownloadJob, progress st
 	case "failed":
 		statusEmoji = "❌"
 		statusText = "Download failed"
+		if progress.Reason != "" {
+			statusText += "\n" + escapeMarkdownV2(progress.Reason)
+		}
 	default:
 		// "starting", "downloading", or any other intermediate state
 		statusEmoji = "⏳"

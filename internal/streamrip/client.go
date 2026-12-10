@@ -2,7 +2,6 @@ package streamrip
 
 import (
 	"bufio"
-	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -32,18 +31,17 @@ func (c *Client) Search(query string, source string) ([]Album, error) {
 	// Run: rip search <source> album <query> -o <tmpfile>
 	cmd := exec.Command("rip", "search", source, "album", query, "-o", tmpPath)
 
-	// Capture stderr: streamrip reports WHY it failed there, and without this
-	// every failure collapses into "exit status 1". An expired Deezer ARL, a
-	// missing Qobuz login and a genuine crash all looked identical in the log,
-	// which cost a full investigation to tell apart -- streamrip had printed
-	// "AuthenticationError" the whole time and it was being thrown away.
-	var stderr bytes.Buffer
+	// Capture stdout as well as stderr: rip prints its rich traceback (an
+	// expired Deezer ARL ends in AuthenticationError) and its credential
+	// prompts to stdout, so stderr alone left the error message empty.
+	var stdout, stderr tailBuffer
+	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	// No stdin: a credentials prompt must fail with EOF, never wait forever.
+	cmd.Stdin = nil
 
 	if err := cmd.Run(); err != nil {
-		// Tail, not the whole buffer: streamrip prints a boxed Python traceback
-		// and the useful line is the last one.
-		return nil, fmt.Errorf("search failed on %s: %w: %s", source, err, lastLines(stderr.String(), 3))
+		return nil, ripError("search", source, err, stdout.String(), stderr.String())
 	}
 
 	// Read the JSON output file
@@ -62,6 +60,12 @@ func (c *Client) Download(albumID, source string, progressCh chan<- Progress) er
 	// Use: rip id <source> album <albumID>
 	cmd := exec.Command("rip", "id", source, "album", albumID)
 
+	// Keep stdout for the error message: rip prints tracebacks and credential
+	// prompts there. No stdin, so a prompt fails with EOF instead of hanging.
+	var stdout, stderrTail tailBuffer
+	cmd.Stdout = &stdout
+	cmd.Stdin = nil
+
 	// Pipe stderr (streamrip writes progress to stderr, not stdout)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
@@ -75,6 +79,7 @@ func (c *Client) Download(albumID, source string, progressCh chan<- Progress) er
 	scanner := bufio.NewScanner(stderr)
 	for scanner.Scan() {
 		line := scanner.Text()
+		stderrTail.Write([]byte(line + "\n"))
 		if c.Debug {
 			fmt.Printf("[streamrip] %s\n", line)
 		}
@@ -89,7 +94,7 @@ func (c *Client) Download(albumID, source string, progressCh chan<- Progress) er
 	}
 
 	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("download command failed: %w", err)
+		return ripError("download", source, err, stdout.String(), stderrTail.String())
 	}
 
 	// Send explicit completion status
@@ -118,19 +123,4 @@ func GetStagingFolder(stagingPath string, albumTitle string) string {
 	}, albumTitle)
 
 	return filepath.Join(stagingPath, strings.TrimSpace(sanitized))
-}
-
-// lastLines returns the final n non-empty lines, for error messages that quote
-// a subprocess without pasting its entire traceback into a Telegram message.
-func lastLines(s string, n int) string {
-	var kept []string
-	for _, l := range strings.Split(s, "\n") {
-		if l = strings.TrimSpace(l); l != "" {
-			kept = append(kept, l)
-		}
-	}
-	if len(kept) > n {
-		kept = kept[len(kept)-n:]
-	}
-	return strings.Join(kept, " | ")
 }

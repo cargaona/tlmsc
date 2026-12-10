@@ -3,6 +3,8 @@ package download
 import (
 	"context"
 	"fmt"
+	"strings"
+
 	"tlmsc/internal/streamrip"
 )
 
@@ -34,14 +36,15 @@ func (w *Worker) ProcessQueue(ctx context.Context) error {
 			}
 
 			w.queue.setActive(job)
-			w.executeDownload(job)
+			w.executeDownload(job, nil)
 			w.queue.setActive(nil)
 		}
 	}
 }
 
-// executeDownload executes a single download with retry logic
-func (w *Worker) executeDownload(job *streamrip.DownloadJob) {
+// executeDownload executes a single download with retry logic. reasons
+// collects user-facing failure explanations (dead logins) across attempts.
+func (w *Worker) executeDownload(job *streamrip.DownloadJob, reasons []string) {
 	progressCh := make(chan streamrip.Progress, 10)
 	defer close(progressCh)
 
@@ -53,6 +56,10 @@ func (w *Worker) executeDownload(job *streamrip.DownloadJob) {
 
 	if w.debug {
 		fmt.Printf("[worker] Primary source %s failed: %v\n", job.Source, err)
+	}
+
+	if streamrip.AuthFailure(err.Error()) {
+		reasons = append(reasons, streamrip.AuthFailureMessage(job.Source))
 	}
 
 	// Retry with fallback source
@@ -70,12 +77,13 @@ func (w *Worker) executeDownload(job *streamrip.DownloadJob) {
 			fmt.Printf("[worker] Retrying with fallback source: %s\n", job.Source)
 		}
 
-		w.executeDownload(job)
+		w.executeDownload(job, reasons)
 	} else {
 		// Both sources failed
 		w.callback(job, streamrip.Progress{
 			Status:  "failed",
 			Percent: 0,
+			Reason:  strings.Join(reasons, "\n"),
 		})
 	}
 }
