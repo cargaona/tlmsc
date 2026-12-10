@@ -91,6 +91,7 @@ func (s *Server) Handler(next http.Handler) http.Handler {
 	mux.Handle("POST /get", protect(s.requireSession(s.handleGet)))
 	mux.Handle("GET /queue", protect(s.requireSession(s.handleQueue)))
 	mux.Handle("POST /jobs/{id}/cancel", protect(s.requireSession(s.handleCancel)))
+	mux.Handle("POST /jobs/{id}/retry-import", protect(s.requireSession(s.handleRetryImport)))
 	mux.Handle("GET /login", protect(s.handleLoginPage))
 	mux.Handle("POST /login", protect(s.handleLogin))
 	mux.Handle("POST /logout", protect(s.handleLogout))
@@ -358,6 +359,21 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := s.crate.Cancel(id); err != nil {
 		fmt.Printf("[web] Cancel failed: %v\n", err)
+	}
+	s.renderQueue(w)
+}
+
+// handleRetryImport re-runs a failed job's import and answers with the
+// refreshed queue, where the job shows as importing or with why it could not
+// be retried.
+func (s *Server) handleRetryImport(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.Error(w, "bad job id", http.StatusBadRequest)
+		return
+	}
+	if _, err := s.crate.RetryImport(id); err != nil {
+		fmt.Printf("[web] Retry import failed: %v\n", err)
 	}
 	s.renderQueue(w)
 }

@@ -75,7 +75,9 @@ func main() {
 		Search:   streamripClient.Search,
 		Lookup:   cover.Lookup,
 		Download: downloadWorker.Download,
-		Import:   importer.ImportLatest,
+		Folder:   importer.AlbumDir,
+		HasAudio: beets.HasMusicFiles,
+		Import:   importer.ImportDir,
 		HasAlbum: library.HasAlbum,
 		Rescan:   library.StartScan,
 	}, cfg.DebugMode)

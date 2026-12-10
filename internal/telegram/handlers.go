@@ -753,6 +753,9 @@ func jobStatusText(job store.Job) string {
 		if job.Reason == "" {
 			status = "❌ Download failed"
 		}
+		if strings.HasPrefix(job.Reason, "Downloaded, but the import failed") {
+			status += "\n\nUse /import to retry\\."
+		}
 	case store.StatusCanceled:
 		status = "🚫 Canceled"
 	default:
