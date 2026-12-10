@@ -1,0 +1,83 @@
+{{define "head"}}<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f3ef" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141210" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Crate">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="referrer" content="same-origin">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icons/180.png">
+<link rel="stylesheet" href="/static/app.css">{{end}}
+
+{{define "logo"}}<svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46" fill="currentColor"/><g fill="none" stroke="var(--logo-groove)" stroke-width="2"><circle cx="50" cy="50" r="24"/><circle cx="50" cy="50" r="31"/><circle cx="50" cy="50" r="38"/></g><circle cx="50" cy="50" r="16" fill="var(--accent)"/><circle cx="50" cy="50" r="3.5" fill="var(--bg)"/></svg>{{end}}
+
+{{define "page"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head"}}
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true,"refreshOnHistoryMiss":true}'>
+<title>{{if .Query}}{{.Query}} · {{end}}Crate</title>
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body data-tab="search">
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="/" aria-label="Crate home">{{template "logo"}}<span>Crate</span></a>
+    <form class="search" action="/" method="get" role="search"
+          hx-get="/search" hx-target="#results" hx-push-url="true"
+          hx-indicator="#results-wrap" hx-sync="this:replace">
+      <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <input type="search" name="q" value="{{.Query}}" placeholder="Artist, album or Deezer link"
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             enterkeyhint="search" aria-label="Search albums" required>
+      <button type="submit" class="btn primary search-go">Search</button>
+    </form>
+  </div>
+</header>
+
+<div class="layout">
+  <main id="results-wrap" class="results-wrap">
+    <div class="loading" role="status" aria-live="polite">
+      <p class="loading-text"><span class="spinner" aria-hidden="true"></span>Searching… this can take a few seconds</p>
+      <div class="grid" aria-hidden="true">
+        {{range $i := .Skeletons}}<div class="card skeleton"><div class="cover"></div><div class="card-body"><div class="line w80"></div><div class="line w50"></div></div></div>{{end}}
+      </div>
+    </div>
+    <div id="results">{{if .Searched}}{{template "results" .Results}}{{else}}{{template "empty"}}{{end}}</div>
+  </main>
+
+  <aside class="queue-panel" aria-labelledby="queue-heading">
+    <div class="panel-head">
+      <h2 id="queue-heading">Queue</h2>
+      {{if .LoggedIn}}<form method="post" action="/logout"><button class="btn ghost small" type="submit">Sign out</button></form>{{end}}
+    </div>
+    {{template "queue" .Queue}}
+  </aside>
+</div>
+
+<nav class="tabs" aria-label="Sections">
+  <button type="button" class="tab" data-tab="search" aria-pressed="true">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <span>Search</span>
+  </button>
+  <button type="button" class="tab" data-tab="queue" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+    <span>Queue</span>{{template "count" .Queue}}
+  </button>
+</nav>
+</body>
+</html>
+{{end}}
+
+{{define "count"}}<span id="queue-count" class="count"{{if not .Active}} hidden{{end}}>{{.Active}}</span>{{end}}
+
+{{define "empty"}}<div class="empty">
+  <div class="empty-art">{{template "logo"}}</div>
+  <h1>Find an album</h1>
+  <p>Search by artist or title, or paste a Deezer album link to go straight to it.</p>
+</div>{{end}}

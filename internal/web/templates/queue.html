@@ -1,0 +1,30 @@
+{{define "queue"}}<section id="queue" class="queue" hx-get="/queue" hx-swap="outerHTML"
+  hx-trigger="{{if .Poll}}every {{.Poll}}, {{end}}queue-changed from:body">
+{{if .Error}}<p class="notice error">{{.Error}}</p>
+{{else if not .Jobs}}<p class="queue-empty">Nothing yet. Albums you get show up here.</p>
+{{else}}<ul class="jobs">{{range .Jobs}}{{template "job" .}}{{end}}</ul>{{end}}
+</section>{{if .OOB}}<span id="queue-count" class="count" hx-swap-oob="true"{{if not .Active}} hidden{{end}}>{{.Active}}</span>{{end}}{{end}}
+
+{{define "job"}}<li class="job status-{{.Status}}">
+  {{if .CoverURL}}<img class="thumb" src="{{.CoverURL}}" alt="" loading="lazy" decoding="async">{{else}}<div class="thumb thumb-blank">{{template "logo"}}</div>{{end}}
+  <div class="job-body">
+    <p class="job-title" title="{{.Title}}">{{if .Title}}{{.Title}}{{else}}Album {{.AlbumID}}{{end}}</p>
+    <p class="job-artist">{{.Artist}}</p>
+    {{if eq .Status "downloading"}}
+    <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.Percent}}"><span style="width: {{.Percent}}%"></span></div>
+    <p class="job-status">Downloading · {{.Percent}}%</p>
+    {{else if eq .Status "importing"}}
+    <div class="progress indeterminate" role="progressbar" aria-label="Importing"><span></span></div>
+    <p class="job-status">Importing into the library…</p>
+    {{else if eq .Status "done"}}
+    <p class="job-status ok">✓ Done{{with .Reason}} · {{.}}{{end}}</p>
+    {{else if eq .Status "failed"}}
+    <p class="job-status error">Failed: {{.Reason}}</p>
+    {{else if eq .Status "queued"}}
+    <p class="job-status">Queued · {{ago .CreatedAt}}</p>
+    {{else}}
+    <p class="job-status muted">{{statusName .Status}} · {{ago .UpdatedAt}}</p>
+    {{end}}
+  </div>
+  {{if eq .Status "queued"}}<button type="button" class="btn ghost small" hx-post="/jobs/{{.ID}}/cancel" hx-target="#queue" hx-swap="outerHTML" aria-label="Cancel {{.Title}}">Cancel</button>{{end}}
+</li>{{end}}

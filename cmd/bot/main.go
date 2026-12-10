@@ -22,6 +22,7 @@ import (
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 	"tlmsc/internal/telegram"
+	"tlmsc/internal/web"
 )
 
 func main() {
@@ -111,12 +112,14 @@ func main() {
 
 	// Start the HTTP API
 	if cfg.CrateToken == "" {
-		fmt.Println("[crate] CRATE_TOKEN not set: API is unauthenticated")
+		fmt.Println("[crate] CRATE_TOKEN not set: API, MCP and web UI are unauthenticated")
 	}
+	// MCP sits beside the UI. The web UI serves its own pages and hands
+	// /api/ and /healthz on to the API.
 	apiServer := api.NewServer(svc, cfg.CrateToken)
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", apiServer.RequireToken(mcpserver.NewHandler(svc)))
-	mux.Handle("/", apiServer.Handler())
+	mux.Handle("/", web.NewServer(svc, cfg.CrateToken, cfg.DebugMode).Handler(apiServer.Handler()))
 	server := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           mux,
