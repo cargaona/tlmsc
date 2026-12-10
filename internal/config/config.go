@@ -62,6 +62,21 @@ type Config struct {
 	VAPIDPublicKey  string
 	VAPIDPrivateKey string
 	VAPIDSubject    string
+
+	// Ask chats with a model through Meridian (an Anthropic-Messages
+	// compatible proxy); it is off unless URL and API key are both set.
+	MeridianURL    string
+	MeridianAPIKey string
+	AskModel       string
+	AskMaxTokens   int
+}
+
+// defaultAskMaxTokens bounds one Ask reply.
+const defaultAskMaxTokens = 1024
+
+// AskEnabled reports whether Meridian is configured for Ask.
+func (c *Config) AskEnabled() bool {
+	return c.MeridianURL != "" && c.MeridianAPIKey != ""
 }
 
 // PushEnabled reports whether every VAPID setting is present.
@@ -101,6 +116,17 @@ func LoadFromEnv() *Config {
 		VAPIDPublicKey:  strings.TrimSpace(getEnv("VAPID_PUBLIC_KEY", "")),
 		VAPIDPrivateKey: strings.TrimSpace(getEnv("VAPID_PRIVATE_KEY", "")),
 		VAPIDSubject:    strings.TrimSpace(getEnv("VAPID_SUBJECT", "")),
+
+		MeridianURL:    strings.TrimSpace(getEnv("MERIDIAN_URL", "")),
+		MeridianAPIKey: strings.TrimSpace(getEnv("MERIDIAN_API_KEY", "")),
+		AskModel:       strings.TrimSpace(getEnv("ASK_MODEL", "claude-haiku-4-5")),
+		AskMaxTokens:   nonNegativeInt(getEnv("ASK_MAX_TOKENS", ""), defaultAskMaxTokens),
+	}
+	if cfg.AskModel == "" {
+		cfg.AskModel = "claude-haiku-4-5"
+	}
+	if cfg.AskMaxTokens == 0 {
+		cfg.AskMaxTokens = defaultAskMaxTokens
 	}
 
 	return cfg

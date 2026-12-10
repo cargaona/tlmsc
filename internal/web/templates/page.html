@@ -24,6 +24,7 @@
 <script src="/static/htmx.min.js" defer></script>
 <script src="/static/app.js" defer></script>
 {{if .PushKey}}<script src="/static/push.js" defer></script>{{end}}
+{{if .Ask}}<script src="/static/ask.js" defer></script>{{end}}
 </head>
 <body data-tab="{{.Tab}}">
 <header class="topbar">
@@ -38,6 +39,7 @@
              enterkeyhint="search" aria-label="Search albums" required>
       <button type="submit" class="btn primary search-go">Search</button>
     </form>
+    {{if .Ask}}<button type="button" class="nav-ask btn ghost" data-tab="ask" aria-pressed="{{if eq .Tab "ask"}}true{{else}}false{{end}}">Ask</button>{{end}}
     <button type="button" class="nav-inbox btn ghost" data-tab="inbox" aria-pressed="{{if eq .Tab "inbox"}}true{{else}}false{{end}}">Inbox{{template "inbox-count-top" (inboxBadges .Inbox.New false)}}</button>
   </div>
 </header>
@@ -54,6 +56,8 @@
   </main>
 
   <div class="inbox-wrap">{{template "inbox" .Inbox}}</div>
+
+  {{if .Ask}}<div class="ask-wrap">{{template "ask"}}</div>{{end}}
 
   <aside class="queue-panel" aria-labelledby="queue-heading">
     <div class="panel-head">
@@ -73,6 +77,10 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
     <span>Search</span>
   </button>
+  {{if .Ask}}<button type="button" class="tab" data-tab="ask" aria-pressed="{{if eq .Tab "ask"}}true{{else}}false{{end}}">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/></svg>
+    <span>Ask</span>
+  </button>{{end}}
   <button type="button" class="tab" data-tab="inbox" aria-pressed="{{if eq .Tab "inbox"}}true{{else}}false{{end}}">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13l2.5-8h11L20 13v6H4z M4 13h5l1 2h4l1-2h5" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/></svg>
     <span>Inbox</span>{{template "inbox-count" (inboxBadges .Inbox.New false)}}
