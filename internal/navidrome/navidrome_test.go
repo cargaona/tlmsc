@@ -3,11 +3,14 @@ package navidrome
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const okSearch = `{"subsonic-response":{"status":"ok","version":"1.16.1","searchResult3":{"album":[
@@ -127,5 +130,83 @@ func TestDisabledClientSendsNothing(t *testing.T) {
 	}
 	if *calls != 0 {
 		t.Errorf("disabled clients sent %d requests", *calls)
+	}
+}
+
+// One search makes one search3 per artist, not one per album.
+func TestHasAlbumBatchesByArtist(t *testing.T) {
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query().Get("query"))
+		w.Write([]byte(okSearch))
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(srv.URL, "crate", "secret")
+	clock := time.Now()
+	c.now = func() time.Time { return clock }
+
+	for _, album := range []string{"Rumours", "Tusk", "Mirage", "Rumours"} {
+		c.HasAlbum("Fleetwood Mac", album)
+	}
+	c.HasAlbum("fleetwood mac!", "Tango in the Night")
+	c.HasAlbum("AC/DC", "Back In Black")
+	if want := []string{"Fleetwood Mac", "AC/DC"}; !slices.Equal(queries, want) {
+		t.Errorf("queries = %q, want %q", queries, want)
+	}
+
+	// The cache expires.
+	clock = clock.Add(artistCacheTTL + time.Second)
+	if ok, _ := c.HasAlbum("Fleetwood Mac", "Rumours"); !ok {
+		t.Error("Rumours not found after refetch")
+	}
+	if len(queries) != 3 {
+		t.Errorf("queries after expiry = %q", queries)
+	}
+}
+
+// A rejected login stops all calls for a while, so Navidrome's limiter is
+// not tripped by the rest of a search.
+func TestAuthErrorPausesCalls(t *testing.T) {
+	for _, body := range []string{
+		`{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}`,
+		`{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"Too many failed login attempts"}}}`,
+	} {
+		srv, calls := fakeNavidrome(t, "secret", map[string]string{"search3": body, "startScan": body})
+		c := NewClient(srv.URL, "crate", "secret")
+		clock := time.Now()
+		c.now = func() time.Time { return clock }
+
+		if _, err := c.HasAlbum("A", "B"); err == nil {
+			t.Fatal("auth error not returned")
+		}
+		for i := range 35 {
+			if ok, err := c.HasAlbum(fmt.Sprint("Artist ", i), "B"); ok || err != nil {
+				t.Fatalf("paused HasAlbum = %v, %v; want false, nil", ok, err)
+			}
+		}
+		if err := c.StartScan(); err == nil {
+			t.Error("paused StartScan returned nil")
+		}
+		if *calls != 1 {
+			t.Errorf("%d calls while paused, want 1", *calls)
+		}
+
+		clock = clock.Add(authPause + time.Second)
+		c.HasAlbum("A", "B")
+		if *calls != 2 {
+			t.Errorf("calls after the pause = %d, want 2", *calls)
+		}
+	}
+}
+
+// Other Subsonic errors do not pause the client.
+func TestOtherErrorsDoNotPause(t *testing.T) {
+	failed := `{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":50,"message":"User not authorized"}}}`
+	srv, calls := fakeNavidrome(t, "secret", map[string]string{"search3": failed})
+	c := NewClient(srv.URL, "crate", "secret")
+	c.HasAlbum("A", "B")
+	c.HasAlbum("C", "D")
+	if *calls != 2 {
+		t.Errorf("calls = %d, want 2", *calls)
 	}
 }

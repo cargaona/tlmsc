@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -16,16 +18,41 @@ import (
 const (
 	apiVersion = "1.16.1"
 	clientName = "crate"
+	// authPause is how long the client stops calling after a rejected
+	// login: Navidrome locks the user out after a burst of failures.
+	authPause = 10 * time.Minute
+	// artistCacheTTL is how long one artist's albums are reused, so a
+	// search with many results by the same artist makes one call.
+	artistCacheTTL = time.Minute
+	// artistAlbumCount bounds the albums fetched per artist.
+	artistAlbumCount = 500
 )
 
 // Client talks to Navidrome's Subsonic API. A client built without a URL,
 // user or password is disabled: HasAlbum reports false and StartScan does
 // nothing, and no request is ever sent.
+//
+// HasAlbum fetches an artist's albums once (one search3 per artist, reused
+// for artistCacheTTL) and matches titles locally. After a rejected login it
+// stops calling for authPause, logging once, and reports false meanwhile.
 type Client struct {
 	baseURL  string
 	user     string
 	password string
 	http     *http.Client
+
+	// mu serializes HasAlbum, so concurrent lookups of one artist share a
+	// single call, and guards the fields below.
+	mu          sync.Mutex
+	pausedUntil time.Time
+	artists     map[string]artistAlbums
+	now         func() time.Time
+}
+
+// artistAlbums is one cached artist lookup.
+type artistAlbums struct {
+	albums  []subsonicAlbum
+	fetched time.Time
 }
 
 // NewClient builds a Subsonic client for the Navidrome at baseURL.
@@ -35,6 +62,8 @@ func NewClient(baseURL, user, password string) *Client {
 		user:     user,
 		password: password,
 		http:     &http.Client{Timeout: 10 * time.Second},
+		artists:  make(map[string]artistAlbums),
+		now:      time.Now,
 	}
 }
 
@@ -64,7 +93,28 @@ type subsonicResponse struct {
 	} `json:"subsonic-response"`
 }
 
+// authErrorCodes are the Subsonic errors for a rejected login: 40 wrong
+// username or password (Navidrome also uses it once its login limiter
+// trips), 41 token auth unsupported, 42-44 other auth methods refused.
+var authErrorCodes = map[int]bool{40: true, 41: true, 42: true, 43: true, 44: true}
+
+// isAuthError reports whether a Subsonic error means the login was refused.
+func isAuthError(e *subsonicError) bool {
+	if authErrorCodes[e.Code] {
+		return true
+	}
+	msg := strings.ToLower(e.Message)
+	return strings.Contains(msg, "password") || strings.Contains(msg, "login attempts")
+}
+
+// paused reports whether calls are off after a rejected login. c.mu must be
+// held.
+func (c *Client) paused() bool {
+	return c.now().Before(c.pausedUntil)
+}
+
 // call makes one Subsonic request with token auth and decodes the envelope.
+// A rejected login pauses the client; c.mu must be held.
 func (c *Client) call(endpoint string, params url.Values) (*subsonicResponse, error) {
 	salt, err := newSalt()
 	if err != nil {
@@ -99,6 +149,10 @@ func (c *Client) call(endpoint string, params url.Values) (*subsonicResponse, er
 	}
 	if out.Response.Status != "ok" {
 		if e := out.Response.Error; e != nil {
+			if isAuthError(e) {
+				c.pausedUntil = c.now().Add(authPause)
+				fmt.Printf("[navidrome] login rejected (subsonic error %d: %s): library checks and rescans off for %s\n", e.Code, e.Message, authPause)
+			}
 			return nil, fmt.Errorf("%s failed: subsonic error %d: %s", endpoint, e.Code, e.Message)
 		}
 		return nil, fmt.Errorf("%s failed: status %q", endpoint, out.Response.Status)
@@ -115,7 +169,8 @@ func newSalt() (string, error) {
 }
 
 // HasAlbum reports whether the library holds an album by artist with this
-// title, ignoring case and punctuation. A disabled client reports false.
+// title, ignoring case and punctuation. A disabled or paused client reports
+// false without calling.
 func (c *Client) HasAlbum(artist, album string) (bool, error) {
 	if !c.Enabled() {
 		return false, nil
@@ -125,17 +180,37 @@ func (c *Client) HasAlbum(artist, album string) (bool, error) {
 		return false, nil
 	}
 
-	resp, err := c.call("search3", url.Values{
-		"query":       {album},
-		"albumCount":  {"50"},
-		"artistCount": {"0"},
-		"songCount":   {"0"},
-	})
-	if err != nil {
-		return false, err
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.paused() {
+		return false, nil
 	}
 
-	for _, a := range resp.Response.SearchResult3.Album {
+	var albums []subsonicAlbum
+	if wantArtist == "" {
+		// No artist to batch on: look the title up on its own.
+		resp, err := c.search(album)
+		if err != nil {
+			return false, err
+		}
+		albums = resp
+	} else {
+		cached, ok := c.artists[wantArtist]
+		if !ok || c.now().Sub(cached.fetched) > artistCacheTTL {
+			resp, err := c.search(artist)
+			if err != nil {
+				return false, err
+			}
+			if len(c.artists) > 1000 {
+				c.artists = make(map[string]artistAlbums)
+			}
+			cached = artistAlbums{albums: resp, fetched: c.now()}
+			c.artists[wantArtist] = cached
+		}
+		albums = cached.albums
+	}
+
+	for _, a := range albums {
 		if normalize(a.Name) == wantAlbum && normalize(a.Artist) == wantArtist {
 			return true, nil
 		}
@@ -143,13 +218,37 @@ func (c *Client) HasAlbum(artist, album string) (bool, error) {
 	return false, nil
 }
 
+// search runs one search3 for albums matching query (Navidrome matches album
+// names and artists). c.mu must be held.
+func (c *Client) search(query string) ([]subsonicAlbum, error) {
+	resp, err := c.call("search3", url.Values{
+		"query":       {query},
+		"albumCount":  {strconv.Itoa(artistAlbumCount)},
+		"artistCount": {"0"},
+		"songCount":   {"0"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.Response.SearchResult3.Album, nil
+}
+
 // StartScan asks Navidrome to rescan its library. A disabled client does
-// nothing.
+// nothing; a paused one returns an error without calling.
 func (c *Client) StartScan() error {
 	if !c.Enabled() {
 		return nil
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.paused() {
+		return fmt.Errorf("startScan skipped: login was rejected, retrying after %s", c.pausedUntil.Format(time.Kitchen))
+	}
 	_, err := c.call("startScan", nil)
+	if err == nil {
+		// New albums may have arrived: drop cached artist lookups.
+		c.artists = make(map[string]artistAlbums)
+	}
 	return err
 }
 
