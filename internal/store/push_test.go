@@ -87,11 +87,13 @@ func versions(t *testing.T, s *Store) []int {
 // TestMigrateAroundReservedVersion covers migration 4 landing before or
 // after the reserved migration 3 (TLM-19).
 func TestMigrateAroundReservedVersion(t *testing.T) {
-	if migrations[2] != "" {
-		t.Skip("migration 3 has landed; the reserved-slot case no longer applies")
-	}
+	// Migration 3 (TLM-19) has landed; blank it to replay the order where
+	// 4 shipped first.
+	inbox := migrations[2]
+	migrations[2] = ""
+	defer func() { migrations[2] = inbox }()
 
-	// A database from develop before this change: version 2, one row.
+	// A database from develop before either: version 2, one row.
 	path := legacyDB(t, 2, "")
 	s, err := NewStore(path)
 	if err != nil {
@@ -107,9 +109,7 @@ func TestMigrateAroundReservedVersion(t *testing.T) {
 
 	// Migration 3 lands later: it still runs on the database that skipped
 	// it, and nothing else runs twice.
-	saved := migrations[2]
-	migrations[2] = `CREATE TABLE inbox_probe (id INTEGER PRIMARY KEY);`
-	defer func() { migrations[2] = saved }()
+	migrations[2] = inbox
 	s, err = NewStore(path)
 	if err != nil {
 		t.Fatalf("NewStore once 3 lands: %v", err)
@@ -117,7 +117,7 @@ func TestMigrateAroundReservedVersion(t *testing.T) {
 	if got := versions(t, s); !slices.Equal(got, []int{1, 2, 3, 4}) {
 		t.Fatalf("versions = %v, want [1 2 3 4]", got)
 	}
-	if _, err := s.db.Exec(`INSERT INTO inbox_probe (id) VALUES (1)`); err != nil {
+	if _, err := s.db.Exec(`SELECT COUNT(*) FROM inbox`); err != nil {
 		t.Fatalf("migration 3 did not run: %v", err)
 	}
 	s.Close()

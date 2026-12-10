@@ -64,10 +64,25 @@ var migrations = []string{
 	);
 	CREATE INDEX jobs_status ON jobs(status, id);`,
 	`ALTER TABLE jobs ADD COLUMN folder TEXT NOT NULL DEFAULT '';`,
-	// 3: reserved for TLM-19 (the ListenBrainz inbox). Empty means "not
-	// here yet": migrate skips it without recording it, so it still runs
-	// once that branch fills it in. When merging, replace the "" with it.
-	"",
+	// 3: the inbox of albums suggested by ListenBrainz (see inbox.go).
+	`CREATE TABLE inbox (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		origin       TEXT    NOT NULL,
+		artist       TEXT    NOT NULL,
+		title        TEXT    NOT NULL,
+		norm_artist  TEXT    NOT NULL,
+		norm_title   TEXT    NOT NULL,
+		release_date TEXT    NOT NULL DEFAULT '',
+		cover_url    TEXT    NOT NULL DEFAULT '',
+		mbid         TEXT    NOT NULL DEFAULT '',
+		deezer_id    TEXT,
+		state        TEXT    NOT NULL,
+		job_id       INTEGER,
+		created_at   TEXT    NOT NULL,
+		requested_at TEXT,
+		UNIQUE (norm_artist, norm_title)
+	);
+	CREATE INDEX inbox_state ON inbox(state, id);`,
 	// 4: Web Push subscriptions (TLM-20).
 	pushSubscriptionsMigration,
 }

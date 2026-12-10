@@ -19,6 +19,14 @@ func (s *Server) WithPush(p *push.Service) *Server {
 	return s
 }
 
+// pushKey is the VAPID public key for the page, or "" with push off.
+func (s *Server) pushKey() string {
+	if s.push == nil {
+		return ""
+	}
+	return s.push.PublicKey()
+}
+
 // pushRoutes adds the service worker and the subscription API. They are
 // registered on the UI's mux, not the API's, because the browser holds a
 // session cookie, not the bearer token; a bearer token works too.

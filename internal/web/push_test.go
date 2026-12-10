@@ -73,6 +73,10 @@ func TestPushToggleAndServiceWorker(t *testing.T) {
 	rec := e.do(httptest.NewRequest("GET", "/", nil))
 	mustContain(t, rec.Body.String(), `id="push-toggle"`, `data-key="`+key+`"`, `src="/static/push.js"`, `id="push-hint"`)
 
+	// The inbox page carries the toggle too.
+	rec = e.do(httptest.NewRequest("GET", "/inbox", nil))
+	mustContain(t, rec.Body.String(), `id="push-toggle"`)
+
 	rec = e.do(httptest.NewRequest("GET", "/sw.js", nil))
 	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") ||
 		rec.Header().Get("Service-Worker-Allowed") != "/" || rec.Header().Get("Cache-Control") != "no-cache" {

@@ -146,6 +146,12 @@ img { display: block; }
 }
 body[data-tab="search"] .queue-panel { display: none; }
 body[data-tab="queue"] .results-wrap { display: none; }
+body:not([data-tab="inbox"]) .inbox-wrap { display: none; }
+body[data-tab="inbox"] .results-wrap, body[data-tab="inbox"] .queue-panel { display: none; }
+/* The Inbox button in the top bar is for wide screens; phones have the tab. */
+.nav-inbox { position: relative; flex: none; display: none; }
+.nav-inbox[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.top-count { top: -4px; left: auto; right: -6px; }
 
 @media (min-width: 960px) {
   .tabs { display: none; }
@@ -154,6 +160,11 @@ body[data-tab="queue"] .results-wrap { display: none; }
     padding-bottom: calc(env(safe-area-inset-bottom) + 32px);
   }
   body[data-tab] .queue-panel, body[data-tab] .results-wrap { display: block; }
+  .results-wrap, .inbox-wrap { grid-column: 1; grid-row: 1; }
+  .queue-panel { grid-column: 2; grid-row: 1; }
+  body[data-tab="inbox"] .results-wrap { display: none; }
+  body[data-tab="inbox"] .inbox-wrap, body[data-tab="inbox"] .queue-panel { display: block; }
+  .nav-inbox { display: inline-flex; }
   .queue-panel {
     position: sticky; top: 84px;
     max-height: calc(100vh - 100px); overflow-y: auto;
@@ -261,6 +272,13 @@ body[data-tab="queue"] .results-wrap { display: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition: none !important; }
 }
+
+/* Inbox */
+.inbox .panel-head { margin-bottom: 12px; }
+.inbox-actions { display: flex; gap: 8px; }
+.inbox-actions .btn, .inbox-actions .pill { flex: 1; min-width: 0; padding: 0 8px; font-size: 18px; }
+.inbox-actions .pill { font-size: 13px; }
+.inbox-card .get-error { margin-top: 6px; }
 
 /* Notifications toggle */
 .panel-actions { display: flex; align-items: center; gap: 8px; }

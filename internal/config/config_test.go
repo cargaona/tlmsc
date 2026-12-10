@@ -38,3 +38,30 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 		t.Errorf("defaults = %+v", cfg)
 	}
 }
+
+func TestListenBrainzConfig(t *testing.T) {
+	for _, k := range []string{"LISTENBRAINZ_USER", "LISTENBRAINZ_TOKEN", "LISTENBRAINZ_FOLLOW", "LISTENBRAINZ_AUTO_PER_DAY"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	cfg := LoadFromEnv()
+	if cfg.ListenBrainzUser != "" || cfg.ListenBrainzToken != "" || cfg.ListenBrainzAutoPerDay != 5 ||
+		len(cfg.ListenBrainzFollow) != 1 || cfg.ListenBrainzFollow[0] != "contre95" {
+		t.Errorf("defaults = %+v", cfg)
+	}
+
+	t.Setenv("LISTENBRAINZ_USER", " charlie ")
+	t.Setenv("LISTENBRAINZ_FOLLOW", "contre95, someone ,")
+	t.Setenv("LISTENBRAINZ_AUTO_PER_DAY", "0")
+	cfg = LoadFromEnv()
+	if cfg.ListenBrainzUser != "charlie" || len(cfg.ListenBrainzFollow) != 2 || cfg.ListenBrainzAutoPerDay != 0 {
+		t.Errorf("set = %+v", cfg)
+	}
+
+	for raw, want := range map[string]int{"3": 3, "-1": 5, "lots": 5} {
+		t.Setenv("LISTENBRAINZ_AUTO_PER_DAY", raw)
+		if got := LoadFromEnv().ListenBrainzAutoPerDay; got != want {
+			t.Errorf("LISTENBRAINZ_AUTO_PER_DAY=%q gives %d, want %d", raw, got, want)
+		}
+	}
+}

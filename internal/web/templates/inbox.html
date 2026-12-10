@@ -1,0 +1,37 @@
+{{define "inbox"}}<section id="inbox" class="inbox" aria-labelledby="inbox-heading"
+  hx-get="/inbox" hx-trigger="inbox-open from:body" hx-swap="outerHTML">
+<div class="panel-head"><h2 id="inbox-heading">Inbox</h2></div>
+{{if .Error}}<p class="notice error">{{.Error}}</p>
+{{else if not .Items}}<div class="empty small"><h1>Nothing new</h1><p>Albums ListenBrainz suggests (new releases, your weekly picks, what friends play) show up here.</p></div>
+{{else}}<div class="grid">{{range .Items}}{{template "inbox-card" (inboxCard .)}}{{end}}</div>{{end}}
+</section>{{if .OOB}}{{template "inbox-badges" (inboxBadges .New true)}}{{end}}{{end}}
+
+{{define "inbox-card"}}<article class="card inbox-card" id="inbox-{{.ID}}">
+  <div class="cover">
+    {{if .CoverURL}}<img src="{{.CoverURL}}" alt="" loading="lazy" decoding="async">{{else}}<div class="cover-blank">{{template "logo"}}</div>{{end}}
+    <span class="badge">{{originName .Origin}}</span>
+  </div>
+  <div class="card-body">
+    <h3 class="title" title="{{.Title}}">{{.Title}}</h3>
+    <p class="artist" title="{{.Artist}}">{{.Artist}}</p>
+    {{if .ReleaseDate}}<p class="meta"><span>{{.ReleaseDate}}</span></p>{{end}}
+  </div>
+  <div class="card-action">
+    {{if eq .State "new"}}<div class="inbox-actions">
+      {{if .DeezerID}}<button type="button" class="btn primary" hx-post="/inbox/{{.ID}}/accept" hx-target="#inbox-{{.ID}}" hx-swap="outerHTML" hx-disabled-elt="this" aria-label="Get {{.Title}}">✓</button>
+      {{else}}<span class="pill queued" title="No Deezer match">No match</span>{{end}}
+      <button type="button" class="btn ghost" hx-post="/inbox/{{.ID}}/dismiss" hx-target="#inbox-{{.ID}}" hx-swap="outerHTML" hx-disabled-elt="this" aria-label="Dismiss {{.Title}}">✕</button>
+    </div>
+    {{else if eq .State "dismissed"}}<span class="pill queued">Dismissed</span>
+    {{else}}<span class="pill queued">✓ Queued</span>{{end}}
+    {{with .Error}}<p class="get-error" role="alert">{{.}}</p>{{end}}
+  </div>
+</article>{{end}}
+
+{{define "inbox-result"}}{{with .Card}}{{template "inbox-card" .}}{{end}}{{template "inbox-badges" (inboxBadges .New true)}}{{end}}
+
+{{define "inbox-badges"}}{{template "inbox-count" .}}{{template "inbox-count-top" .}}{{end}}
+
+{{define "inbox-count"}}<span id="inbox-count" class="count"{{if .OOB}} hx-swap-oob="true"{{end}}{{if not .N}} hidden{{end}}>{{.N}}</span>{{end}}
+
+{{define "inbox-count-top"}}<span id="inbox-count-top" class="count top-count"{{if .OOB}} hx-swap-oob="true"{{end}}{{if not .N}} hidden{{end}}>{{.N}}</span>{{end}}
