@@ -19,6 +19,7 @@ import (
 	"tlmsc/internal/download"
 	"tlmsc/internal/mcpserver"
 	"tlmsc/internal/navidrome"
+	"tlmsc/internal/slskd"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 	"tlmsc/internal/telegram"
@@ -80,6 +81,7 @@ func main() {
 		Import:   importer.ImportDir,
 		HasAlbum: library.HasAlbum,
 		Rescan:   library.StartScan,
+		Soulseek: soulseekFetch(cfg),
 	}, cfg.DebugMode)
 
 	// Setup context for graceful shutdown
@@ -199,4 +201,16 @@ func startTelegram(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, 
 		}
 	}()
 	return tgBot
+}
+
+// soulseekFetch returns slskd's album fetch when slskd is configured, or nil
+// (Deezer only) when it is not.
+func soulseekFetch(cfg *config.Config) func(slskd.Album, func(int)) (string, error) {
+	client := slskd.NewClient(cfg.SlskdURL, cfg.SlskdAPIKey, cfg.SlskdDownloadsPath, cfg.StagingPath, cfg.SlskdTimeout, cfg.DebugMode)
+	if !client.Enabled() {
+		fmt.Println("[slskd] SLSKD_URL, SLSKD_API_KEY or SLSKD_DOWNLOADS_PATH not set: Soulseek disabled, Deezer only")
+		return nil
+	}
+	fmt.Printf("[slskd] Trying Soulseek through %s first (timeout %s), Deezer as fallback\n", cfg.SlskdURL, cfg.SlskdTimeout)
+	return client.Fetch
 }

@@ -1,9 +1,14 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strings"
+	"time"
 )
+
+// defaultSlskdTimeout bounds one Soulseek transfer before Deezer takes over.
+const defaultSlskdTimeout = 20 * time.Minute
 
 type Config struct {
 	// TelegramToken is optional: without it the bot does not run, and the
@@ -27,6 +32,15 @@ type Config struct {
 	NavidromeURL      string
 	NavidromeUser     string
 	NavidromePassword string
+
+	// Soulseek through slskd is tried before Deezer; it is off unless URL,
+	// API key and downloads path are all set. SlskdDownloadsPath is slskd's
+	// downloads directory as this process sees it, and SlskdTimeout bounds
+	// one album's transfer.
+	SlskdURL           string
+	SlskdAPIKey        string
+	SlskdDownloadsPath string
+	SlskdTimeout       time.Duration
 }
 
 func LoadFromEnv() *Config {
@@ -45,6 +59,11 @@ func LoadFromEnv() *Config {
 		NavidromeURL:      getEnv("NAVIDROME_URL", ""),
 		NavidromeUser:     getEnv("NAVIDROME_USER", ""),
 		NavidromePassword: getEnv("NAVIDROME_PASSWORD", ""),
+
+		SlskdURL:           getEnv("SLSKD_URL", ""),
+		SlskdAPIKey:        getEnv("SLSKD_API_KEY", ""),
+		SlskdDownloadsPath: getEnv("SLSKD_DOWNLOADS_PATH", ""),
+		SlskdTimeout:       duration("SLSKD_TIMEOUT", defaultSlskdTimeout),
 	}
 
 	return cfg
@@ -55,6 +74,21 @@ func getEnv(key, defaultValue string) string {
 		return value
 	}
 	return defaultValue
+}
+
+// duration reads a Go duration ("20m", "1h30m"), falling back to def when
+// the variable is unset or not a positive duration.
+func duration(key string, def time.Duration) time.Duration {
+	raw := getEnv(key, "")
+	if raw == "" {
+		return def
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		fmt.Printf("[config] %s=%q is not a positive duration, using %s\n", key, raw, def)
+		return def
+	}
+	return d
 }
 
 // sources parses the comma-separated search backends.

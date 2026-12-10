@@ -51,6 +51,7 @@ type Job struct {
 	Status    string `json:"status" jsonschema:"queued, downloading, importing, done, failed or canceled"`
 	Percent   int    `json:"percent" jsonschema:"download progress, 0 to 100"`
 	Reason    string `json:"reason,omitempty" jsonschema:"why the job failed, or a note on how it ended"`
+	ServedBy  string `json:"served_by,omitempty" jsonschema:"where the album actually came from once downloaded: slskd (Soulseek) or deezer"`
 	UpdatedAt string `json:"updated_at"`
 }
 
@@ -160,6 +161,7 @@ func toJob(j *store.Job) Job {
 		Status:    j.Status,
 		Percent:   j.Percent,
 		Reason:    j.Reason,
+		ServedBy:  j.ServedBy,
 		UpdatedAt: j.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 }
