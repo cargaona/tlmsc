@@ -1,0 +1,36 @@
+{{define "results"}}{{$queued := .Queued}}
+{{range .Warnings}}<p class="notice warn" role="alert">{{.}}</p>{{end}}
+{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>
+{{else if .Candidates}}
+<p class="results-head">{{len .Candidates}} {{if eq (len .Candidates) 1}}album{{else}}albums{{end}} for <q>{{.Query}}</q></p>
+<div class="grid">
+{{range .Candidates}}{{template "card" (card . $queued)}}{{end}}
+</div>
+{{else if .Query}}
+<div class="empty small"><h1>Nothing found</h1><p>No albums for <q>{{.Query}}</q>. Try fewer words, or paste a Deezer album link.</p></div>
+{{end}}
+{{end}}
+
+{{define "card"}}<article class="card">
+  <div class="cover">
+    {{if .CoverURL}}<img src="{{.CoverURL}}" alt="" loading="lazy" decoding="async">{{else}}<div class="cover-blank">{{template "logo"}}</div>{{end}}
+    <span class="badge">{{sourceName .Source}}</span>
+  </div>
+  <div class="card-body">
+    <h3 class="title" title="{{.Title}}">{{.Title}}</h3>
+    <p class="artist" title="{{.Artist}}">{{.Artist}}</p>
+    <p class="meta">{{if .Year}}<span>{{.Year}}</span>{{end}}{{if .TrackCount}}<span>{{.TrackCount}} {{if eq .TrackCount 1}}track{{else}}tracks{{end}}</span>{{end}}</p>
+  </div>
+  <div class="card-action">
+    {{if .InLibrary}}<span class="pill ok">✓ In library</span>
+    {{else}}{{template "get" .Get}}{{end}}
+  </div>
+</article>{{end}}
+
+{{define "get"}}{{if .Status}}<span class="pill queued">{{statusName .Status}}</span>
+{{else}}<form class="get" hx-post="/get" hx-swap="outerHTML" hx-disabled-elt="find button">
+  <input type="hidden" name="source" value="{{.Source}}">
+  <input type="hidden" name="album_id" value="{{.AlbumID}}">
+  <button type="submit" class="btn primary">{{if .Error}}Retry{{else}}Get{{end}}</button>
+  {{if .Error}}<span class="get-error" role="alert">{{.Error}}</span>{{end}}
+</form>{{end}}{{end}}

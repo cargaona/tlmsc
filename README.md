@@ -142,8 +142,9 @@ TELEGRAM_ALLOWED_IDS=123456789
 # Crate (defaults shown)
 CRATE_DB_PATH=/data/crate/crate.db   # SQLite job store; put it on a persistent volume
 CRATE_ADDR=:8080                     # HTTP API listen address
-CRATE_TOKEN=                         # if set, /api/* and /mcp require "Authorization: Bearer <token>";
-                                     # if empty the API is open (a warning is logged)
+CRATE_TOKEN=                         # if set, /api/* and /mcp require "Authorization: Bearer <token>"
+                                     # and the web UI asks for it once at /login;
+                                     # if empty all three are open (a warning is logged)
 
 # Navidrome (optional). All three must be set, otherwise the library check
 # always says "not in library" and the post-import rescan is skipped.
@@ -161,6 +162,27 @@ STAGING_PATH=/data/staging
 BEETSDIR=/home/char/.config/beets
 DEBUG=false
 ```
+
+## Web UI
+
+Open `CRATE_ADDR` in a browser (e.g. https://crate.charlei.lat). Search by
+artist or title, or paste a Deezer album link (`https://www.deezer.com/album/302127`)
+to go straight to that album; each card shows the cover, year, track count and
+source, and either "In library" or **Get**. The queue sits beside the results
+on a wide screen and behind the Queue tab on a phone, and refreshes every 3 s
+while something is downloading. On an iPhone, Share → Add to Home Screen
+installs it as a standalone app.
+
+With `CRATE_TOKEN` set, `/login` asks for the token once and sets an HttpOnly,
+Secure, SameSite=Lax cookie for 180 days. The cookie holds an expiry and an
+HMAC keyed by the token, never the token itself, so changing the token signs
+everyone out. The cookie only opens the UI, not `/api/*`. Form posts from
+another site are refused (Go's `http.CrossOriginProtection`: `Sec-Fetch-Site`
+or `Origin` must be same-origin). Because the cookie is `Secure`, sign-in
+needs https (or `localhost`).
+
+htmx 2.0.11 is vendored in `internal/web/static/` (0BSD); there is no
+JavaScript build.
 
 ## API
 
