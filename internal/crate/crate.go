@@ -6,10 +6,13 @@ package crate
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"sync"
+	"time"
 
+	"tlmsc/internal/beets"
 	"tlmsc/internal/cover"
 	"tlmsc/internal/download"
 	"tlmsc/internal/store"
@@ -21,6 +24,17 @@ const maxResults = 50
 
 // lookupWorkers bounds the concurrent cover/library lookups per search.
 const lookupWorkers = 8
+
+// noAudioReason is why a download that left no music files failed.
+const noAudioReason = "rip produced no audio files: the Deezer account may not allow this quality (free account?)"
+
+// importFailedPrefix starts the reason of a job whose album downloaded but
+// did not make it into the library.
+const importFailedPrefix = "Downloaded, but the import failed: "
+
+// folderClockSlack allows for filesystem timestamps lagging the wall clock
+// when looking for the folder a download just made.
+const folderClockSlack = 2 * time.Second
 
 // maxReasonLen keeps a failure reason short enough for a chat message.
 const maxReasonLen = 500
@@ -46,7 +60,8 @@ type SearchResult struct {
 
 // Deps are the outside world the service drives. Each is a function so
 // tests can swap in fakes; main wires the real rip, Deezer, beets and
-// Navidrome. A nil Lookup, Import, HasAlbum or Rescan is a no-op.
+// Navidrome. A nil Lookup, Folder, HasAudio, Import, HasAlbum or Rescan is a
+// no-op that reports success.
 type Deps struct {
 	// Sources are the backends searched, in order.
 	Sources []string
@@ -56,9 +71,15 @@ type Deps struct {
 	Lookup func(albumID, source, artist, title string) cover.Info
 	// Download fetches a job's album into staging; its error is user-facing.
 	Download func(job *streamrip.DownloadJob, callback download.DownloadCallback) error
-	// Import moves the just-downloaded album into the library. It reports
-	// false when staging had nothing to import.
-	Import func() (bool, error)
+	// Folder finds the staging folder rip downloaded an album into, or ""
+	// if there is none. With no folder named for the album, it may fall
+	// back to the newest folder modified at or after since.
+	Folder func(artist, title string, since time.Time) string
+	// HasAudio reports whether a folder holds music files.
+	HasAudio func(dir string) bool
+	// Import moves an album folder into the library; its error is
+	// user-facing.
+	Import func(dir string) error
 	// HasAlbum asks the library whether it already holds an album.
 	HasAlbum func(artist, album string) (bool, error)
 	// Rescan asks the library server to pick up new files.
@@ -75,6 +96,10 @@ type Service struct {
 	// never blocks.
 	wake chan struct{}
 
+	// importMu keeps a retried import from running beets alongside the
+	// worker's.
+	importMu sync.Mutex
+
 	mu        sync.Mutex
 	seen      map[string]Candidate
 	listeners []func(store.Job)
@@ -85,8 +110,14 @@ func NewService(st *store.Store, deps Deps, debug bool) *Service {
 	if deps.Lookup == nil {
 		deps.Lookup = func(string, string, string, string) cover.Info { return cover.Info{} }
 	}
+	if deps.Folder == nil {
+		deps.Folder = func(string, string, time.Time) string { return "." }
+	}
+	if deps.HasAudio == nil {
+		deps.HasAudio = func(string) bool { return true }
+	}
 	if deps.Import == nil {
-		deps.Import = func() (bool, error) { return false, nil }
+		deps.Import = func(string) error { return nil }
 	}
 	if deps.HasAlbum == nil {
 		deps.HasAlbum = func(string, string) (bool, error) { return false, nil }
@@ -408,8 +439,38 @@ func (s *Service) process(job *store.Job) {
 		Source: job.Source,
 	}
 
+	since := time.Now().Add(-folderClockSlack)
+	if err := s.download(job, dj); err != nil {
+		fmt.Printf("[crate] Job %d: download failed: %v\n", job.ID, err)
+		s.setStatus(job, store.StatusFailed, job.Percent, "Download failed: "+err.Error())
+		return
+	}
+
+	// rip exits 0 even when every track was refused (a free Deezer account
+	// asked for lossless gets nothing), leaving a folder with only the
+	// cover. That is a failed download: beets has nothing to do.
+	folder := s.deps.Folder(job.Artist, job.Title, since)
+	if folder == "" || !s.deps.HasAudio(folder) {
+		reason := noAudioReason
+		if dj.Output != "" {
+			reason += ". rip said: " + dj.Output
+		}
+		fmt.Printf("[crate] Job %d: %s\n", job.ID, reason)
+		s.setStatus(job, store.StatusFailed, job.Percent, reason)
+		return
+	}
+	job.Folder = folder
+	if err := s.store.SetFolder(job.ID, folder); err != nil {
+		fmt.Printf("[crate] %v\n", err)
+	}
+
+	s.importJob(job)
+}
+
+// download runs one rip download for a job, reporting its progress.
+func (s *Service) download(job *store.Job, dj *streamrip.DownloadJob) error {
 	lastPercent := 0
-	err = s.deps.Download(dj, func(_ *streamrip.DownloadJob, p streamrip.Progress) {
+	return s.deps.Download(dj, func(_ *streamrip.DownloadJob, p streamrip.Progress) {
 		if p.Status == "completed" || p.Status == "failed" {
 			return
 		}
@@ -420,25 +481,80 @@ func (s *Service) process(job *store.Job) {
 		lastPercent = pct
 		s.setStatus(job, store.StatusDownloading, pct, "")
 	})
-	if err != nil {
-		fmt.Printf("[crate] Job %d: download failed: %v\n", job.ID, err)
-		s.setStatus(job, store.StatusFailed, job.Percent, "Download failed: "+err.Error())
-		return
-	}
+}
+
+// importJob imports a downloaded job's folder and records the outcome. The
+// folder must have music in it: an empty one fails without calling beets.
+func (s *Service) importJob(job *store.Job) {
+	s.importMu.Lock()
+	defer s.importMu.Unlock()
 
 	s.setStatus(job, store.StatusImporting, 100, "")
-	imported, err := s.deps.Import()
-	if err != nil {
-		fmt.Printf("[crate] Job %d: import failed: %v\n", job.ID, err)
-		s.setStatus(job, store.StatusFailed, 100, "Downloaded, but the import failed (use /import to retry): "+err.Error())
+	if job.Folder == "" || !s.deps.HasAudio(job.Folder) {
+		fmt.Printf("[import] Job %d: %s\n", job.ID, beets.NoAudioMessage)
+		s.setStatus(job, store.StatusFailed, 100, importFailedPrefix+beets.NoAudioMessage)
 		return
 	}
-	if !imported {
-		s.setStatus(job, store.StatusDone, 100, "Downloaded; nothing new in staging to import")
+	if err := s.deps.Import(job.Folder); err != nil {
+		fmt.Printf("[import] Job %d: import failed: %v\n", job.ID, err)
+		s.setStatus(job, store.StatusFailed, 100, importFailedPrefix+err.Error())
 		return
 	}
 
 	fmt.Printf("[crate] Job %d: imported\n", job.ID)
 	s.setStatus(job, store.StatusDone, 100, "")
 	s.Rescan()
+}
+
+// RetryImport runs the import again for a failed job whose album is still
+// in staging. It returns the job as it now stands: nil if there is no such
+// job, importing if the retry started (it runs in the background), and
+// otherwise unchanged, or failed with a reason saying why it cannot be
+// retried.
+func (s *Service) RetryImport(id int64) (*store.Job, error) {
+	job, err := s.store.Get(id)
+	if err != nil || job == nil {
+		return job, err
+	}
+	if job.Status != store.StatusFailed {
+		return job, nil
+	}
+
+	folder := job.Folder
+	if folder == "" {
+		// Jobs from before folders were recorded, or whose folder was not
+		// found after the download: look again, but only at folders named
+		// for the album or touched since the job was created.
+		folder = s.deps.Folder(job.Artist, job.Title, job.CreatedAt)
+	}
+	if folder == "" || !dirExists(folder) {
+		s.setStatus(job, store.StatusFailed, job.Percent,
+			"Can't retry the import: the downloaded files are no longer in staging. Request the album again.")
+		return job, nil
+	}
+
+	started, err := s.store.StartImport(id)
+	if err != nil {
+		return nil, err
+	}
+	if !started {
+		return s.store.Get(id)
+	}
+	if folder != job.Folder {
+		if err := s.store.SetFolder(id, folder); err != nil {
+			fmt.Printf("[crate] %v\n", err)
+		}
+	}
+	job.Folder = folder
+	job.Status, job.Percent, job.Reason = store.StatusImporting, 100, ""
+	fmt.Printf("[crate] Job %d: retrying import of %s\n", id, folder)
+	// The worker goroutine owns job from here on; the caller gets a copy.
+	snapshot := *job
+	go s.importJob(job)
+	return &snapshot, nil
+}
+
+func dirExists(dir string) bool {
+	info, err := os.Stat(dir)
+	return err == nil && info.IsDir()
 }

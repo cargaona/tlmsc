@@ -106,7 +106,7 @@ func TestRequestDownloadImportRescan(t *testing.T) {
 			return []streamrip.Album{{ID: "42", Artist: "A", Title: "T"}}, nil
 		},
 		Download: okDownload,
-		Import:   func() (bool, error) { return true, nil },
+		Import:   func(string) error { return nil },
 		Rescan: func() error {
 			mu.Lock()
 			rescans++
@@ -168,7 +168,7 @@ func TestRequestDownloadImportRescan(t *testing.T) {
 func TestRescanFailureDoesNotFailJob(t *testing.T) {
 	s, _ := newTestService(t, Deps{
 		Download: okDownload,
-		Import:   func() (bool, error) { return true, nil },
+		Import:   func(string) error { return nil },
 		Rescan:   func() error { return errors.New("subsonic error 50: User not authorized") },
 	})
 	job, _ := s.Request("deezer", "1")
@@ -187,7 +187,7 @@ func TestDownloadAndImportFailures(t *testing.T) {
 			}
 			return nil
 		},
-		Import: func() (bool, error) { return false, errors.New("beets exploded") },
+		Import: func(string) error { return errors.New("beets exploded") },
 	})
 	bad, _ := s.Request("deezer", "bad")
 	good, _ := s.Request("deezer", "good")
@@ -200,6 +200,9 @@ func TestDownloadAndImportFailures(t *testing.T) {
 	j = waitStatus(t, s, good.ID, store.StatusFailed)
 	if j.Percent != 100 {
 		t.Errorf("import failure percent = %d", j.Percent)
+	}
+	if j.Reason != "Downloaded, but the import failed: beets exploded" {
+		t.Errorf("import failure reason = %q", j.Reason)
 	}
 }
 

@@ -23,16 +23,19 @@ const (
 
 // Job is one album request and how far it got.
 type Job struct {
-	ID        int64     `json:"id"`
-	Source    string    `json:"source"`
-	AlbumID   string    `json:"album_id"`
-	Artist    string    `json:"artist"`
-	Title     string    `json:"title"`
-	Year      int       `json:"year"`
-	CoverURL  string    `json:"cover_url"`
-	Status    string    `json:"status"`
-	Percent   int       `json:"percent"`
-	Reason    string    `json:"reason"`
+	ID       int64  `json:"id"`
+	Source   string `json:"source"`
+	AlbumID  string `json:"album_id"`
+	Artist   string `json:"artist"`
+	Title    string `json:"title"`
+	Year     int    `json:"year"`
+	CoverURL string `json:"cover_url"`
+	Status   string `json:"status"`
+	Percent  int    `json:"percent"`
+	Reason   string `json:"reason"`
+	// Folder is the staging folder rip downloaded the album into, kept so a
+	// failed import can be retried. Internal: not part of the API.
+	Folder    string    `json:"-"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -60,6 +63,7 @@ var migrations = []string{
 		updated_at TEXT    NOT NULL
 	);
 	CREATE INDEX jobs_status ON jobs(status, id);`,
+	`ALTER TABLE jobs ADD COLUMN folder TEXT NOT NULL DEFAULT '';`,
 }
 
 // Store keeps jobs in a SQLite file.
@@ -141,7 +145,7 @@ func (s *Store) Version() (int, error) {
 	return version, nil
 }
 
-const jobColumns = `id, source, album_id, artist, title, year, cover_url, status, percent, reason, created_at, updated_at`
+const jobColumns = `id, source, album_id, artist, title, year, cover_url, status, percent, reason, folder, created_at, updated_at`
 
 func now() time.Time {
 	return time.Now().UTC()
@@ -156,7 +160,7 @@ func scanJob(scan func(dest ...any) error) (*Job, error) {
 	var j Job
 	var created, updated string
 	if err := scan(&j.ID, &j.Source, &j.AlbumID, &j.Artist, &j.Title, &j.Year, &j.CoverURL,
-		&j.Status, &j.Percent, &j.Reason, &created, &updated); err != nil {
+		&j.Status, &j.Percent, &j.Reason, &j.Folder, &created, &updated); err != nil {
 		return nil, err
 	}
 	j.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
@@ -257,6 +261,31 @@ func (s *Store) Update(id int64, status string, percent int, reason string) erro
 		return fmt.Errorf("failed to update job %d: %w", id, err)
 	}
 	return nil
+}
+
+// SetFolder records the staging folder a job's album was downloaded into.
+func (s *Store) SetFolder(id int64, folder string) error {
+	_, err := s.db.Exec(`UPDATE jobs SET folder = ?, updated_at = ? WHERE id = ?`, folder, formatTime(now()), id)
+	if err != nil {
+		return fmt.Errorf("failed to set folder of job %d: %w", id, err)
+	}
+	return nil
+}
+
+// StartImport moves a failed job to importing, for a retried import, and
+// reports whether it did; false means the job was not failed (or another
+// retry took it first).
+func (s *Store) StartImport(id int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE jobs SET status = ?, percent = 100, reason = '', updated_at = ? WHERE id = ? AND status = ?`,
+		StatusImporting, formatTime(now()), id, StatusFailed)
+	if err != nil {
+		return false, fmt.Errorf("failed to start import of job %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("failed to start import of job %d: %w", id, err)
+	}
+	return n == 1, nil
 }
 
 // Cancel marks a job canceled if, and only if, it is still queued. It
