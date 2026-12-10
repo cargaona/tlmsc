@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -41,6 +42,15 @@ type Config struct {
 	SlskdAPIKey        string
 	SlskdDownloadsPath string
 	SlskdTimeout       time.Duration
+
+	// ListenBrainz feeds the inbox; it is off when ListenBrainzUser is
+	// empty. The token is optional (everything read is public) and secret.
+	ListenBrainzUser   string
+	ListenBrainzToken  string
+	ListenBrainzFollow []string
+	// ListenBrainzAutoPerDay caps fresh releases requested without asking,
+	// per rolling 24 hours; 0 turns that off.
+	ListenBrainzAutoPerDay int
 }
 
 func LoadFromEnv() *Config {
@@ -64,6 +74,11 @@ func LoadFromEnv() *Config {
 		SlskdAPIKey:        getEnv("SLSKD_API_KEY", ""),
 		SlskdDownloadsPath: getEnv("SLSKD_DOWNLOADS_PATH", ""),
 		SlskdTimeout:       duration("SLSKD_TIMEOUT", defaultSlskdTimeout),
+
+		ListenBrainzUser:       strings.TrimSpace(getEnv("LISTENBRAINZ_USER", "")),
+		ListenBrainzToken:      getEnv("LISTENBRAINZ_TOKEN", ""),
+		ListenBrainzFollow:     sources(getEnv("LISTENBRAINZ_FOLLOW", "contre95")),
+		ListenBrainzAutoPerDay: nonNegativeInt(getEnv("LISTENBRAINZ_AUTO_PER_DAY", "5"), 5),
 	}
 
 	return cfg
@@ -109,4 +124,14 @@ func sources(raw string) []string {
 		}
 	}
 	return out
+}
+
+// nonNegativeInt parses raw, falling back to def when it is not a
+// non-negative integer.
+func nonNegativeInt(raw string, def int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 0 {
+		return def
+	}
+	return n
 }

@@ -15,6 +15,7 @@ A lightweight Go service ("Crate") that searches for albums on Qobuz and Deezer,
 - 🌐 **JSON API** - Search, request, list and cancel jobs over HTTP (see [API](#api))
 - 🤖 **MCP** - The same tools for agents at `/mcp` (see [Use from agents](#use-from-agents))
 - 📚 **Navidrome** - Marks albums already in the library, and asks Navidrome to rescan after each import
+- 📥 **Inbox** - New releases, weekly picks and friends' favourites from ListenBrainz, one tap to get (see [Inbox](#inbox))
 
 ## Architecture
 
@@ -159,6 +160,12 @@ SLSKD_API_KEY=a-key-from-slskd-web.authentication.api_keys
 SLSKD_DOWNLOADS_PATH=/data/slskd/downloads   # slskd's downloads dir, as Crate sees it
 SLSKD_TIMEOUT=20m                            # a transfer unfinished by then falls back to Deezer
 
+# ListenBrainz inbox (optional; see "Inbox" below). Empty user = off.
+LISTENBRAINZ_USER=your_listenbrainz_name
+LISTENBRAINZ_TOKEN=                  # secret; optional, the data read is public
+LISTENBRAINZ_FOLLOW=contre95         # comma-separated users whose week you want to see
+LISTENBRAINZ_AUTO_PER_DAY=5          # fresh releases fetched without asking, per 24 h; 0 = never
+
 # Streamrip Credentials
 QOBUZ_EMAIL=user@example.com
 QOBUZ_PASSWORD=md5_hash_or_token
@@ -206,6 +213,9 @@ touches neither rip nor Navidrome, so it is safe as a liveness probe.
 | `POST` | `/api/jobs/{id}/cancel` | | `200` with the canceled job; `409` if it already started; `404` if unknown |
 | `POST` | `/api/jobs/{id}/retry-import` | | `202` with the job, now `importing`; `409` with the reason if it is not a failed import or its files left staging; `404` if unknown |
 | `GET`  | `/api/library/has` | `?artist=...&album=...` | `{"in_library":true}` |
+| `GET`  | `/api/inbox` | `?state=new` (default; also `accepted`, `dismissed`, `auto`, `all`) | `{"items":[...],"new":3}`, newest first |
+| `POST` | `/api/inbox/{id}/accept` | | `202` with `{"item","job"}`; `409` with the reason if it is not new or has no Deezer match; `404` if unknown |
+| `POST` | `/api/inbox/{id}/dismiss` | | `200` with `{"item"}`; `409` if it is not new; `404` if unknown |
 
 A candidate: `source`, `album_id`, `artist`, `title`, `year`, `track_count`,
 `cover_url` (the last three when known) and `in_library`. `warnings` explains
@@ -243,7 +253,7 @@ instead of tripping Navidrome's login limiter with every search result. If Navid
 the error is logged with `[navidrome]` and the job still succeeds; Navidrome's
 file watcher normally picks the files up anyway.
 
-### Soulseek (slskd)
+## Soulseek (slskd)
 
 With `SLSKD_URL`, `SLSKD_API_KEY` and `SLSKD_DOWNLOADS_PATH` set, a Deezer
 album is first looked for on Soulseek through an [slskd](https://github.com/slskd/slskd)
@@ -271,6 +281,44 @@ served it.
 slskd and Crate must share the downloads directory (one volume mounted in
 both, `SLSKD_DOWNLOADS_PATH` being its path in Crate), and Crate must be able
 to move files out of it. The API key needs the readwrite role.
+
+## Inbox
+
+With `LISTENBRAINZ_USER` set, Crate keeps an inbox of albums to consider,
+fed by [ListenBrainz](https://listenbrainz.org). It looks a minute after
+start and then every 6 hours (never two runs at once):
+
+- **New releases** (`fresh`): albums and EPs from the last 14 days by
+  artists you listen to (`GET /1/user/{user}/fresh_releases`). These are
+  requested on their own, up to `LISTENBRAINZ_AUTO_PER_DAY` in any 24
+  hours (state `auto`; they show up in the queue like any other job); the
+  rest wait in the inbox.
+- **Weekly picks** (`weekly`): the albums of your latest *Weekly
+  Exploration* playlist (`GET /1/user/{user}/playlists/createdfor`, then
+  `GET /1/playlist/{mbid}`), tracks rolled up by release MBID or by artist
+  and album name.
+- **Friends** (`friend:<user>`, each of `LISTENBRAINZ_FOLLOW`): albums they
+  played at least 3 times in the last 7 days (`GET /1/user/{user}/listens`).
+
+Each suggestion is matched to a Deezer album through the normal search
+(about one search a second): the artist must match, and an exact title
+beats one that only matches without "(Deluxe Edition)" and the like. An
+album with no match is still shown but cannot be accepted. Albums the
+library already has (when Navidrome is configured) or that already have a
+job are skipped, and the inbox holds each album once (artist and title
+compared ignoring case and punctuation).
+
+In the web UI the Inbox tab (the Inbox button on a wide screen) shows the
+new items as cover cards with where they came from, ✓ to get one and ✕ to
+dismiss it; the badge counts what is waiting. The same is available as
+`/api/inbox` and the `inbox_*` MCP tools.
+
+| Variable | Default | |
+|----------|---------|---|
+| `LISTENBRAINZ_USER` | empty | your ListenBrainz name; empty turns the inbox feed off (one log line) |
+| `LISTENBRAINZ_TOKEN` | empty | **secret**; sent as `Authorization: Token ...` when set. Not needed: everything read is public |
+| `LISTENBRAINZ_FOLLOW` | `contre95` | comma-separated users to follow; set it empty to follow nobody |
+| `LISTENBRAINZ_AUTO_PER_DAY` | `5` | automatic requests per rolling 24 hours; `0` turns them off |
 
 ### Docker Compose
 
@@ -301,6 +349,9 @@ behind the same `CRATE_TOKEN` bearer auth as `/api/*`.
 | `cancel_job` | `job_id` | the canceled job; an error if it does not exist or already started |
 | `retry_import` | `job_id` | the job, now importing; an error if it is not a failed import or its files left staging |
 | `library_has` | `artist`, `album` | `{"in_library": true}` |
+| `inbox_list` | `state` (optional, default `new`) | `items` (`inbox_id`, `origin`, `artist`, `title`, `release_date`, `deezer_id`, `state`, `job_id`, ...) |
+| `inbox_accept` | `inbox_id` | the item, now `accepted`, and its job; an error if it is not new or has no Deezer match |
+| `inbox_dismiss` | `inbox_id` | the item, now `dismissed` |
 
 Claude Code:
 

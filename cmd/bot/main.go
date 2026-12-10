@@ -17,6 +17,7 @@ import (
 	"tlmsc/internal/cover"
 	"tlmsc/internal/crate"
 	"tlmsc/internal/download"
+	"tlmsc/internal/listenbrainz"
 	"tlmsc/internal/mcpserver"
 	"tlmsc/internal/navidrome"
 	"tlmsc/internal/slskd"
@@ -113,6 +114,9 @@ func main() {
 			fmt.Printf("[crate] Worker error: %v\n", err)
 		}
 	}()
+
+	// The ListenBrainz inbox, if configured.
+	startInbox(ctx, &wg, cfg, svc)
 
 	// Start the HTTP API
 	if cfg.CrateToken == "" {
@@ -213,4 +217,25 @@ func soulseekFetch(cfg *config.Config) func(slskd.Album, func(int)) (string, err
 	}
 	fmt.Printf("[slskd] Trying Soulseek through %s first (timeout %s), Deezer as fallback\n", cfg.SlskdURL, cfg.SlskdTimeout)
 	return client.Fetch
+}
+
+// startInbox runs the scheduler that fills the inbox from ListenBrainz. An
+// empty LISTENBRAINZ_USER turns the feature off.
+func startInbox(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, svc *crate.Service) {
+	if cfg.ListenBrainzUser == "" {
+		fmt.Println("[inbox] LISTENBRAINZ_USER not set: ListenBrainz inbox disabled")
+		return
+	}
+	lb := listenbrainz.NewClient("", cfg.ListenBrainzToken)
+	runner := crate.NewInboxRunner(svc, crate.InboxOptions{
+		Feeds:      crate.ListenBrainzFeeds(lb, cfg.ListenBrainzUser, cfg.ListenBrainzFollow),
+		AutoPerDay: cfg.ListenBrainzAutoPerDay,
+	})
+	fmt.Printf("[inbox] ListenBrainz inbox for %s, following %v, up to %d auto request(s) a day\n",
+		cfg.ListenBrainzUser, cfg.ListenBrainzFollow, cfg.ListenBrainzAutoPerDay)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		runner.Run(ctx)
+	}()
 }

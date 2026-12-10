@@ -26,7 +26,8 @@ const instructions = "Crate downloads albums into a music library. " +
 	"Use search_release to find an album, then request_download with its source and album_id. " +
 	"Follow progress with list_jobs; cancel_job only works while a job is still queued. " +
 	"If a job failed after downloading, retry_import runs the import again. " +
-	"library_has checks whether the library already holds an album."
+	"library_has checks whether the library already holds an album. " +
+	"inbox_list shows albums suggested by ListenBrainz; inbox_accept downloads one, inbox_dismiss hides it."
 
 // Album is one search_release result.
 type Album struct {
@@ -106,7 +107,7 @@ type tools struct {
 	crate *crate.Service
 }
 
-// NewServer builds the MCP server with Crate's six tools.
+// NewServer builds the MCP server with Crate's tools.
 func NewServer(svc *crate.Service) *mcp.Server {
 	t := &tools{crate: svc}
 	server := mcp.NewServer(&mcp.Implementation{Name: "crate", Version: "1.0.0"}, &mcp.ServerOptions{
@@ -136,6 +137,18 @@ func NewServer(svc *crate.Service) *mcp.Server {
 		Name:        "library_has",
 		Description: "Check whether the music library already holds an album, by artist and album title.",
 	}, t.libraryHas)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "inbox_list",
+		Description: "List albums suggested by ListenBrainz (fresh releases, weekly exploration, followed users). Defaults to the new ones waiting for a decision.",
+	}, t.inboxList)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "inbox_accept",
+		Description: "Download a new inbox album: queues its Deezer match and returns the item with the job. Fails if the item is not new or has no Deezer match.",
+	}, t.inboxAccept)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "inbox_dismiss",
+		Description: "Hide a new inbox album for good.",
+	}, t.inboxDismiss)
 	return server
 }
 

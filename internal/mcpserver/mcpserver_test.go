@@ -123,7 +123,7 @@ func TestListTools(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"cancel_job", "library_has", "list_jobs", "request_download", "retry_import", "search_release"}
+	want := []string{"cancel_job", "inbox_accept", "inbox_dismiss", "inbox_list", "library_has", "list_jobs", "request_download", "retry_import", "search_release"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)
 	}
