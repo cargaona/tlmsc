@@ -23,6 +23,7 @@
 <title>{{if .Query}}{{.Query}} · {{end}}Crate</title>
 <script src="/static/htmx.min.js" defer></script>
 <script src="/static/app.js" defer></script>
+{{if .PushKey}}<script src="/static/push.js" defer></script>{{end}}
 </head>
 <body data-tab="{{.Tab}}">
 <header class="topbar">
@@ -57,8 +58,12 @@
   <aside class="queue-panel" aria-labelledby="queue-heading">
     <div class="panel-head">
       <h2 id="queue-heading">Queue</h2>
-      {{if .LoggedIn}}<form method="post" action="/logout"><button class="btn ghost small" type="submit">Sign out</button></form>{{end}}
+      <div class="panel-actions">
+        {{if .PushKey}}<button id="push-toggle" class="btn ghost small" type="button" data-key="{{.PushKey}}" aria-pressed="false" hidden>Notify me</button>{{end}}
+        {{if .LoggedIn}}<form method="post" action="/logout"><button class="btn ghost small" type="submit">Sign out</button></form>{{end}}
+      </div>
     </div>
+    {{if .PushKey}}<p id="push-hint" class="push-hint" role="status" hidden></p>{{end}}
     {{template "queue" .Queue}}
   </aside>
 </div>

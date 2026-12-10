@@ -49,7 +49,7 @@ func (s *Server) inboxCount() int {
 // the whole page, opened on the inbox.
 func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("HX-Request") == "" || r.Header.Get("HX-History-Restore-Request") != "" {
-		data := pageData{Queue: s.queue(), LoggedIn: s.token != "", Skeletons: make([]int, 6), Tab: "inbox", Inbox: s.inbox()}
+		data := pageData{Queue: s.queue(), LoggedIn: s.token != "", Skeletons: make([]int, 6), Tab: "inbox", Inbox: s.inbox(), PushKey: s.pushKey()}
 		s.render(w, http.StatusOK, "page", data)
 		return
 	}

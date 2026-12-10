@@ -105,6 +105,9 @@ type Service struct {
 	// worker's.
 	importMu sync.Mutex
 
+	// alerts sends push notifications; see notify.go.
+	alerts alerts
+
 	mu        sync.Mutex
 	seen      map[string]Candidate
 	listeners []func(store.Job)
