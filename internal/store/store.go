@@ -1,0 +1,308 @@
+package store
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// Job statuses. A job moves queued -> downloading -> importing -> done, and
+// ends in failed or canceled when it does not get there.
+const (
+	StatusQueued      = "queued"
+	StatusDownloading = "downloading"
+	StatusImporting   = "importing"
+	StatusDone        = "done"
+	StatusFailed      = "failed"
+	StatusCanceled    = "canceled"
+)
+
+// Job is one album request and how far it got.
+type Job struct {
+	ID        int64     `json:"id"`
+	Source    string    `json:"source"`
+	AlbumID   string    `json:"album_id"`
+	Artist    string    `json:"artist"`
+	Title     string    `json:"title"`
+	Year      int       `json:"year"`
+	CoverURL  string    `json:"cover_url"`
+	Status    string    `json:"status"`
+	Percent   int       `json:"percent"`
+	Reason    string    `json:"reason"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Active reports whether the job is still waiting or being worked on.
+func (j *Job) Active() bool {
+	return j.Status == StatusQueued || j.Status == StatusDownloading || j.Status == StatusImporting
+}
+
+// migrations are applied in order; the index+1 of each is its schema version.
+// Append only: never edit one that has shipped.
+var migrations = []string{
+	`CREATE TABLE jobs (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		source     TEXT    NOT NULL,
+		album_id   TEXT    NOT NULL,
+		artist     TEXT    NOT NULL DEFAULT '',
+		title      TEXT    NOT NULL DEFAULT '',
+		year       INTEGER NOT NULL DEFAULT 0,
+		cover_url  TEXT    NOT NULL DEFAULT '',
+		status     TEXT    NOT NULL,
+		percent    INTEGER NOT NULL DEFAULT 0,
+		reason     TEXT    NOT NULL DEFAULT '',
+		created_at TEXT    NOT NULL,
+		updated_at TEXT    NOT NULL
+	);
+	CREATE INDEX jobs_status ON jobs(status, id);`,
+}
+
+// Store keeps jobs in a SQLite file.
+type Store struct {
+	db *sql.DB
+}
+
+// NewStore opens (creating if needed) the database at path and brings its
+// schema up to date.
+func NewStore(path string) (*Store, error) {
+	if dir := filepath.Dir(path); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("failed to create db directory: %w", err)
+		}
+	}
+
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open db: %w", err)
+	}
+	// One connection: a single-user service, and it makes SQLite's locking a
+	// non-issue.
+	db.SetMaxOpenConns(1)
+
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)`); err != nil {
+		return fmt.Errorf("failed to create schema_version: %w", err)
+	}
+
+	var version int
+	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&version); err != nil {
+		return fmt.Errorf("failed to read schema version: %w", err)
+	}
+
+	for i := version; i < len(migrations); i++ {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return fmt.Errorf("failed to begin migration %d: %w", i+1, err)
+		}
+		if _, err := tx.Exec(migrations[i]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d failed: %w", i+1, err)
+		}
+		if _, err := tx.Exec(`DELETE FROM schema_version`); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("failed to record schema version %d: %w", i+1, err)
+		}
+		if _, err := tx.Exec(`INSERT INTO schema_version (version) VALUES (?)`, i+1); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("failed to record schema version %d: %w", i+1, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("failed to commit migration %d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+
+// Version returns the schema version the database is at.
+func (s *Store) Version() (int, error) {
+	var version int
+	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&version); err != nil {
+		return 0, fmt.Errorf("failed to read schema version: %w", err)
+	}
+	return version, nil
+}
+
+const jobColumns = `id, source, album_id, artist, title, year, cover_url, status, percent, reason, created_at, updated_at`
+
+func now() time.Time {
+	return time.Now().UTC()
+}
+
+func formatTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// scanJob reads one jobs row; scan is a *sql.Row's or *sql.Rows' Scan.
+func scanJob(scan func(dest ...any) error) (*Job, error) {
+	var j Job
+	var created, updated string
+	if err := scan(&j.ID, &j.Source, &j.AlbumID, &j.Artist, &j.Title, &j.Year, &j.CoverURL,
+		&j.Status, &j.Percent, &j.Reason, &created, &updated); err != nil {
+		return nil, err
+	}
+	j.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	j.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+	return &j, nil
+}
+
+// Create inserts a new queued job and fills in its ID, status and times.
+func (s *Store) Create(j *Job) error {
+	t := now()
+	j.Status = StatusQueued
+	j.Percent = 0
+	j.Reason = ""
+	j.CreatedAt = t
+	j.UpdatedAt = t
+
+	res, err := s.db.Exec(`INSERT INTO jobs (source, album_id, artist, title, year, cover_url, status, percent, reason, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		j.Source, j.AlbumID, j.Artist, j.Title, j.Year, j.CoverURL, j.Status, j.Percent, j.Reason,
+		formatTime(t), formatTime(t))
+	if err != nil {
+		return fmt.Errorf("failed to insert job: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("failed to read job id: %w", err)
+	}
+	j.ID = id
+	return nil
+}
+
+// Get returns the job with the given id, or nil if there is none.
+func (s *Store) Get(id int64) (*Job, error) {
+	j, err := scanJob(s.db.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE id = ?`, id).Scan)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get job %d: %w", id, err)
+	}
+	return j, nil
+}
+
+// FindActive returns an unfinished job for the same album, or nil.
+func (s *Store) FindActive(source, albumID string) (*Job, error) {
+	j, err := scanJob(s.db.QueryRow(`SELECT `+jobColumns+` FROM jobs
+		WHERE source = ? AND album_id = ? AND status IN (?, ?, ?)
+		ORDER BY id LIMIT 1`,
+		source, albumID, StatusQueued, StatusDownloading, StatusImporting).Scan)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to find active job: %w", err)
+	}
+	return j, nil
+}
+
+// List returns up to limit jobs, newest first.
+func (s *Store) List(limit int) ([]Job, error) {
+	rows, err := s.db.Query(`SELECT `+jobColumns+` FROM jobs ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list jobs: %w", err)
+	}
+	defer rows.Close()
+
+	jobs := []Job{}
+	for rows.Next() {
+		j, err := scanJob(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan job: %w", err)
+		}
+		jobs = append(jobs, *j)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to list jobs: %w", err)
+	}
+	return jobs, nil
+}
+
+// NextQueued returns the oldest queued job, or nil if none is waiting.
+func (s *Store) NextQueued() (*Job, error) {
+	j, err := scanJob(s.db.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE status = ? ORDER BY id LIMIT 1`, StatusQueued).Scan)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get next queued job: %w", err)
+	}
+	return j, nil
+}
+
+// Update sets a job's status, percent and reason.
+func (s *Store) Update(id int64, status string, percent int, reason string) error {
+	_, err := s.db.Exec(`UPDATE jobs SET status = ?, percent = ?, reason = ?, updated_at = ? WHERE id = ?`,
+		status, percent, reason, formatTime(now()), id)
+	if err != nil {
+		return fmt.Errorf("failed to update job %d: %w", id, err)
+	}
+	return nil
+}
+
+// Cancel marks a job canceled if, and only if, it is still queued. It
+// reports whether it did.
+func (s *Store) Cancel(id int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE jobs SET status = ?, updated_at = ? WHERE id = ? AND status = ?`,
+		StatusCanceled, formatTime(now()), id, StatusQueued)
+	if err != nil {
+		return false, fmt.Errorf("failed to cancel job %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("failed to cancel job %d: %w", id, err)
+	}
+	return n == 1, nil
+}
+
+// Start moves a queued job to downloading and reports whether it did; false
+// means it was canceled (or taken) in the meantime.
+func (s *Store) Start(id int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE jobs SET status = ?, percent = 0, reason = '', updated_at = ? WHERE id = ? AND status = ?`,
+		StatusDownloading, formatTime(now()), id, StatusQueued)
+	if err != nil {
+		return false, fmt.Errorf("failed to start job %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("failed to start job %d: %w", id, err)
+	}
+	return n == 1, nil
+}
+
+// RequeueInterrupted puts jobs that were downloading or importing when the
+// process stopped back in the queue, and returns how many it moved.
+//
+// Importing is included: the files are still in staging, rip skips tracks it
+// already has, and the import then runs again.
+func (s *Store) RequeueInterrupted() (int, error) {
+	res, err := s.db.Exec(`UPDATE jobs SET status = ?, percent = 0, updated_at = ? WHERE status IN (?, ?)`,
+		StatusQueued, formatTime(now()), StatusDownloading, StatusImporting)
+	if err != nil {
+		return 0, fmt.Errorf("failed to requeue interrupted jobs: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("failed to requeue interrupted jobs: %w", err)
+	}
+	return int(n), nil
+}
