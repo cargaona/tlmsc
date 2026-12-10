@@ -64,6 +64,12 @@ var migrations = []string{
 	);
 	CREATE INDEX jobs_status ON jobs(status, id);`,
 	`ALTER TABLE jobs ADD COLUMN folder TEXT NOT NULL DEFAULT '';`,
+	// 3: reserved for TLM-19 (the ListenBrainz inbox). Empty means "not
+	// here yet": migrate skips it without recording it, so it still runs
+	// once that branch fills it in. When merging, replace the "" with it.
+	"",
+	// 4: Web Push subscriptions (TLM-20).
+	pushSubscriptionsMigration,
 }
 
 // Store keeps jobs in a SQLite file.
@@ -102,38 +108,93 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// migrate applies every migration not yet recorded in schema_version,
+// which holds one row per applied version. An empty migration is a reserved
+// number whose branch has not landed: it is skipped and left unrecorded, so
+// a later migration can be applied before it and it still runs when it
+// arrives.
 func (s *Store) migrate() error {
 	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)`); err != nil {
 		return fmt.Errorf("failed to create schema_version: %w", err)
 	}
 
-	var version int
-	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&version); err != nil {
-		return fmt.Errorf("failed to read schema version: %w", err)
+	applied, err := s.appliedVersions()
+	if err != nil {
+		return err
 	}
 
-	for i := version; i < len(migrations); i++ {
+	for i, m := range migrations {
+		version := i + 1
+		if m == "" || applied[version] {
+			continue
+		}
 		tx, err := s.db.Begin()
 		if err != nil {
-			return fmt.Errorf("failed to begin migration %d: %w", i+1, err)
+			return fmt.Errorf("failed to begin migration %d: %w", version, err)
 		}
-		if _, err := tx.Exec(migrations[i]); err != nil {
+		if _, err := tx.Exec(m); err != nil {
 			tx.Rollback()
-			return fmt.Errorf("migration %d failed: %w", i+1, err)
+			return fmt.Errorf("migration %d failed: %w", version, err)
 		}
-		if _, err := tx.Exec(`DELETE FROM schema_version`); err != nil {
+		if _, err := tx.Exec(`INSERT INTO schema_version (version) VALUES (?)`, version); err != nil {
 			tx.Rollback()
-			return fmt.Errorf("failed to record schema version %d: %w", i+1, err)
-		}
-		if _, err := tx.Exec(`INSERT INTO schema_version (version) VALUES (?)`, i+1); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("failed to record schema version %d: %w", i+1, err)
+			return fmt.Errorf("failed to record schema version %d: %w", version, err)
 		}
 		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("failed to commit migration %d: %w", i+1, err)
+			return fmt.Errorf("failed to commit migration %d: %w", version, err)
 		}
 	}
 	return nil
+}
+
+// appliedVersions reads the set of applied migrations. schema_version used
+// to hold a single row, the highest version, with every one below it
+// applied; such a table is rewritten to one row per version first.
+func (s *Store) appliedVersions() (map[int]bool, error) {
+	rows, err := s.db.Query(`SELECT version FROM schema_version`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read schema version: %w", err)
+	}
+	defer rows.Close()
+
+	applied := map[int]bool{}
+	for rows.Next() {
+		var v int
+		if err := rows.Scan(&v); err != nil {
+			return nil, fmt.Errorf("failed to read schema version: %w", err)
+		}
+		applied[v] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read schema version: %w", err)
+	}
+	rows.Close()
+
+	if len(applied) != 1 {
+		return applied, nil
+	}
+	var legacy int
+	for v := range applied {
+		legacy = v
+	}
+	if legacy <= 1 {
+		return applied, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin schema_version rewrite: %w", err)
+	}
+	for v := 1; v < legacy; v++ {
+		if _, err := tx.Exec(`INSERT INTO schema_version (version) VALUES (?)`, v); err != nil {
+			tx.Rollback()
+			return nil, fmt.Errorf("failed to record schema version %d: %w", v, err)
+		}
+		applied[v] = true
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("failed to commit schema_version rewrite: %w", err)
+	}
+	return applied, nil
 }
 
 // Version returns the schema version the database is at.
