@@ -26,7 +26,16 @@ const maxResults = 50
 const lookupWorkers = 8
 
 // noAudioReason is why a download that left no music files failed.
-const noAudioReason = "rip produced no audio files: the Deezer account may not allow this quality (free account?)"
+const noAudioReason = "rip produced no audio files"
+
+// audioChecks and audioCheckDelay bound how long a finished download's
+// folder is looked for and checked for audio (5 checks over ~10 s), in case
+// the disk is slow to show what rip wrote. Variables so tests can shorten
+// them.
+var (
+	audioChecks     = 5
+	audioCheckDelay = 2500 * time.Millisecond
+)
 
 // importFailedPrefix starts the reason of a job whose album downloaded but
 // did not make it into the library.
@@ -446,11 +455,11 @@ func (s *Service) process(job *store.Job) {
 		return
 	}
 
-	// rip exits 0 even when every track was refused (a free Deezer account
-	// asked for lossless gets nothing), leaving a folder with only the
-	// cover. That is a failed download: beets has nothing to do.
-	folder := s.deps.Folder(job.Artist, job.Title, since)
-	if folder == "" || !s.deps.HasAudio(folder) {
+	// rip has exited by now. It exits 0 even when every track was refused,
+	// leaving a folder with only the cover. That is a failed download:
+	// beets has nothing to do.
+	folder := s.findAudio(job, since)
+	if folder == "" {
 		reason := noAudioReason
 		if dj.Output != "" {
 			reason += ". rip said: " + dj.Output
@@ -465,6 +474,23 @@ func (s *Service) process(job *store.Job) {
 	}
 
 	s.importJob(job)
+}
+
+// findAudio returns the staging folder of a job whose download finished,
+// or "" if no folder with audio shows up after audioChecks looks.
+func (s *Service) findAudio(job *store.Job, since time.Time) string {
+	for i := 0; i < audioChecks; i++ {
+		if i > 0 {
+			time.Sleep(audioCheckDelay)
+		}
+		if folder := s.deps.Folder(job.Artist, job.Title, since); folder != "" && s.deps.HasAudio(folder) {
+			return folder
+		}
+		if s.debug {
+			fmt.Printf("[crate] Job %d: no audio in staging yet (check %d of %d)\n", job.ID, i+1, audioChecks)
+		}
+	}
+	return ""
 }
 
 // download runs one rip download for a job, reporting its progress.
@@ -507,7 +533,9 @@ func (s *Service) importJob(job *store.Job) {
 }
 
 // RetryImport runs the import again for a failed job whose album is still
-// in staging. It returns the job as it now stands: nil if there is no such
+// in staging, whether the download or the import was what failed: a job
+// with no stored folder (its audio check failed) gets its folder looked up
+// again and saved. It returns the job as it now stands: nil if there is no such
 // job, importing if the retry started (it runs in the background), and
 // otherwise unchanged, or failed with a reason saying why it cannot be
 // retried.
@@ -530,6 +558,11 @@ func (s *Service) RetryImport(id int64) (*store.Job, error) {
 	if folder == "" || !dirExists(folder) {
 		s.setStatus(job, store.StatusFailed, job.Percent,
 			"Can't retry the import: the downloaded files are no longer in staging. Request the album again.")
+		return job, nil
+	}
+	if !s.deps.HasAudio(folder) {
+		s.setStatus(job, store.StatusFailed, job.Percent,
+			"Can't retry the import: the album folder in staging has no audio files. Request the album again.")
 		return job, nil
 	}
 

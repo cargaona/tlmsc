@@ -164,20 +164,10 @@ func TestRetryImportFailsAgainWithReason(t *testing.T) {
 		},
 	})
 	job := failedImport(t, st, t.TempDir())
-	if got, _ := s.RetryImport(job.ID); got.Status != store.StatusImporting {
-		t.Fatalf("RetryImport = %+v", got)
+	got, err := s.RetryImport(job.ID)
+	if err != nil || got.Status != store.StatusFailed || !strings.Contains(got.Reason, "no audio files") {
+		t.Fatalf("RetryImport = %+v, %v", got, err)
 	}
-	// Wait for the background import to finish (status goes importing, then
-	// failed again).
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if j, _ := s.Job(job.ID); j.Status == store.StatusFailed && strings.Contains(j.Reason, "no audio files") {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	j, _ := s.Job(job.ID)
-	t.Fatalf("job = %+v", j)
 }
 
 func TestRetryImportFolderGone(t *testing.T) {
