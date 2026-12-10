@@ -1,6 +1,6 @@
 # TLMSC - Telegram Music Search & Downloader
 
-A lightweight Go-based Telegram bot that searches for albums on Qobuz and Deezer, downloads them via streamrip, and imports them into your beets library.
+A lightweight Go service ("Crate") that searches for albums on Qobuz and Deezer, downloads them via streamrip, and imports them into your beets library. It serves a JSON API and, optionally, a Telegram bot; both use the same tool layer and the same job queue, which is kept in SQLite.
 
 ## Features
 
@@ -11,6 +11,9 @@ A lightweight Go-based Telegram bot that searches for albums on Qobuz and Deezer
 - 📦 **Beets Import** - Import staged albums to your beets library with `/import`, with automatic cleanup
 - 🐳 **Docker-Ready** - Simple Docker Compose setup for quick deployment
 - 🔐 **Environment-Based Config** - Credentials via env vars (no hardcoding)
+- 🗄️ **Persistent Jobs** - Requests live in SQLite; interrupted jobs resume on restart
+- 🌐 **JSON API** - Search, request, list and cancel jobs over HTTP (see [API](#api))
+- 📚 **Navidrome** - Marks albums already in the library, and asks Navidrome to rescan after each import
 
 ## Architecture
 
@@ -127,12 +130,25 @@ If Qobuz download fails:
 ### Environment Variables
 
 ```env
-# Required
+# Optional: without it the Telegram bot does not run and Crate is API-only.
 TELEGRAM_BOT_TOKEN=your_bot_token
-# Required: comma-separated Telegram user ids allowed to command the bot.
-# The bot refuses to start without it — it can run in a shared group, where
-# "no list" means everyone in the group can write to your music library.
+# Required when TELEGRAM_BOT_TOKEN is set: comma-separated Telegram user ids
+# allowed to command the bot. The bot refuses to start without it — it can run
+# in a shared group, where "no list" means everyone in the group can write to
+# your music library.
 TELEGRAM_ALLOWED_IDS=123456789
+
+# Crate (defaults shown)
+CRATE_DB_PATH=/data/crate/crate.db   # SQLite job store; put it on a persistent volume
+CRATE_ADDR=:8080                     # HTTP API listen address
+CRATE_TOKEN=                         # if set, /api/* requires "Authorization: Bearer <token>";
+                                     # if empty the API is open (a warning is logged)
+
+# Navidrome (optional). All three must be set, otherwise the library check
+# always says "not in library" and the post-import rescan is skipped.
+NAVIDROME_URL=http://navidrome:4533
+NAVIDROME_USER=crate
+NAVIDROME_PASSWORD=secret
 
 # Streamrip Credentials
 QOBUZ_EMAIL=user@example.com
@@ -145,6 +161,46 @@ BEETSDIR=/home/char/.config/beets
 DEBUG=false
 ```
 
+## API
+
+JSON over HTTP on `CRATE_ADDR`. When `CRATE_TOKEN` is set, every `/api/*`
+route needs `Authorization: Bearer <token>`; `/healthz` is always open and
+touches neither rip nor Navidrome, so it is safe as a liveness probe.
+
+| Method | Path | Body / query | Result |
+|--------|------|--------------|--------|
+| `GET`  | `/healthz` | | `{"status":"ok"}` |
+| `GET`  | `/api/search` | `?q=rumours fleetwood mac` | `{"candidates":[...],"warnings":[...]}` |
+| `POST` | `/api/requests` | `{"source":"deezer","album_id":"302127"}` | `202` with the job; a repeat request for an unfinished album returns the existing job |
+| `GET`  | `/api/jobs` | `?limit=50` (optional, max 500) | `{"jobs":[...]}`, newest first |
+| `POST` | `/api/jobs/{id}/cancel` | | `200` with the canceled job; `409` if it already started; `404` if unknown |
+| `GET`  | `/api/library/has` | `?artist=...&album=...` | `{"in_library":true}` |
+
+A candidate: `source`, `album_id`, `artist`, `title`, `year`, `track_count`,
+`cover_url` (the last three when known) and `in_library`. `warnings` explains
+sources that could not be searched, e.g. an expired Deezer ARL.
+
+A job: `id`, `source`, `album_id`, `artist`, `title`, `year`, `cover_url`,
+`status`, `percent`, `reason`, `created_at`, `updated_at`. Status moves
+`queued` → `downloading` → `importing` → `done`, or ends in `failed` (with a
+`reason`) or `canceled`. Only queued jobs can be canceled. Jobs found
+`downloading` or `importing` at startup were interrupted and are queued again.
+
+```bash
+curl -s -H "Authorization: Bearer $CRATE_TOKEN" 'http://localhost:8080/api/search?q=discovery'
+curl -s -H "Authorization: Bearer $CRATE_TOKEN" -d '{"source":"deezer","album_id":"302127"}' http://localhost:8080/api/requests
+curl -s -H "Authorization: Bearer $CRATE_TOKEN" http://localhost:8080/api/jobs
+```
+
+A download requested from Telegram is the same kind of job and shows up in
+`/api/jobs`; `/queue` in Telegram lists jobs from every client.
+
+The in-library check asks Navidrome's `search3` and matches artist and album
+ignoring case and punctuation, so "Rumours (Remastered)" does not match
+"Rumours". If Navidrome refuses `startScan` (it may, for a non-admin user),
+the error is logged with `[navidrome]` and the job still succeeds; Navidrome's
+file watcher normally picks the files up anyway.
+
 ### Docker Compose
 
 See `docker-compose.yaml` for volume mounts and networking options.
@@ -153,6 +209,7 @@ See `docker-compose.yaml` for volume mounts and networking options.
 
 For k8s deployment, the container needs volume mounts for:
 - **Staging** (`/data/staging`) - where streamrip downloads albums
+- **Job database** (`/data/crate`, i.e. the directory of `CRATE_DB_PATH`) - must persist across restarts
 - **Music library** (`/mnt/seagate/music`) - beets music directory and `library.db`
 - **Beets config** - a ConfigMap mounted at `$BEETSDIR/config.yaml`
 
@@ -213,14 +270,12 @@ image: ghcr.io/cargaona/tlmsc:develop
 
 ## Known Limitations
 
-- Search results stored in memory (lost on restart)
-- No download history persistence
+- Telegram search carousels are stored in memory (lost on restart); jobs are not
 - Sequential downloads (one at a time)
-- No user authentication/rate limiting
+- Single user: one shared API token, no rate limiting
 
 ## Future Improvements
 
-- [ ] Persistent download history
 - [ ] Multiple concurrent downloads
 - [ ] Playlist support
 - [ ] Additional music sources 
