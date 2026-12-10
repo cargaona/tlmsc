@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestSources(t *testing.T) {
 	cases := []struct {
@@ -22,5 +25,16 @@ func TestSources(t *testing.T) {
 	}
 	if got := sources(" deezer , qobuz ")[0]; got != "deezer" {
 		t.Errorf("whitespace not trimmed: %q", got)
+	}
+}
+
+func TestLoadFromEnvDefaults(t *testing.T) {
+	for _, k := range []string{"TELEGRAM_BOT_TOKEN", "CRATE_DB_PATH", "CRATE_ADDR", "CRATE_TOKEN", "NAVIDROME_URL"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	cfg := LoadFromEnv()
+	if cfg.TelegramToken != "" || cfg.DBPath != "/data/crate/crate.db" || cfg.Addr != ":8080" || cfg.CrateToken != "" || cfg.NavidromeURL != "" {
+		t.Errorf("defaults = %+v", cfg)
 	}
 }

@@ -1,62 +1,55 @@
 package download
 
 import (
-	"context"
 	"fmt"
+	"strings"
+
 	"tlmsc/internal/streamrip"
 )
 
+// DownloadCallback receives progress for a job while it downloads.
+type DownloadCallback func(job *streamrip.DownloadJob, progress streamrip.Progress)
+
+// Worker runs one download at a time through rip, falling back to the other
+// source once if the first one fails. Queueing lives in the crate package,
+// which keeps jobs in SQLite.
 type Worker struct {
-	queue    *Queue
-	client   *streamrip.Client
-	callback DownloadCallback
-	debug    bool
+	client *streamrip.Client
+	debug  bool
 }
 
-func NewWorker(queue *Queue, client *streamrip.Client, callback DownloadCallback, debug bool) *Worker {
+func NewWorker(client *streamrip.Client, debug bool) *Worker {
 	return &Worker{
-		queue:    queue,
-		client:   client,
-		callback: callback,
-		debug:    debug,
+		client: client,
+		debug:  debug,
 	}
 }
 
-// ProcessQueue starts the worker loop that processes download jobs
-func (w *Worker) ProcessQueue(ctx context.Context) error {
+// Download runs a job to the end, reporting progress through callback, and
+// returns nil once rip has finished. On failure the error message is meant
+// for the user: the dead-login explanations if there were any, else rip's
+// last error. Every callback has returned by the time Download does.
+func (w *Worker) Download(job *streamrip.DownloadJob, callback DownloadCallback) error {
+	var reasons []string
+	var lastErr error
+
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case job := <-w.queue.GetChannel():
-			if job == nil {
-				return nil
-			}
-
-			w.queue.setActive(job)
-			w.executeDownload(job)
-			w.queue.setActive(nil)
+		err := w.download(job, callback)
+		if err == nil {
+			return nil
 		}
-	}
-}
+		lastErr = err
 
-// executeDownload executes a single download with retry logic
-func (w *Worker) executeDownload(job *streamrip.DownloadJob) {
-	progressCh := make(chan streamrip.Progress, 10)
-	defer close(progressCh)
+		if w.debug {
+			fmt.Printf("[worker] Source %s failed: %v\n", job.Source, err)
+		}
+		if streamrip.AuthFailure(err.Error()) {
+			reasons = append(reasons, streamrip.AuthFailureMessage(job.Source))
+		}
 
-	// Try primary source first
-	err := w.download(job, progressCh)
-	if err == nil {
-		return
-	}
-
-	if w.debug {
-		fmt.Printf("[worker] Primary source %s failed: %v\n", job.Source, err)
-	}
-
-	// Retry with fallback source
-	if job.Retries < 1 {
+		if job.Retries >= 1 {
+			break
+		}
 		job.Retries++
 
 		// Swap to fallback source
@@ -65,37 +58,33 @@ func (w *Worker) executeDownload(job *streamrip.DownloadJob) {
 		} else {
 			job.Source = "qobuz"
 		}
-
 		if w.debug {
 			fmt.Printf("[worker] Retrying with fallback source: %s\n", job.Source)
 		}
-
-		w.executeDownload(job)
-	} else {
-		// Both sources failed
-		w.callback(job, streamrip.Progress{
-			Status:  "failed",
-			Percent: 0,
-		})
 	}
+
+	if len(reasons) > 0 {
+		return fmt.Errorf("%s", strings.Join(reasons, "\n"))
+	}
+	return lastErr
 }
 
-// download performs the actual download for a job
-func (w *Worker) download(job *streamrip.DownloadJob, progressCh chan streamrip.Progress) error {
-	// Notify start
-	w.callback(job, streamrip.Progress{
-		Status:  "starting",
-		Percent: 0,
-	})
+// download performs one attempt and waits for its progress to be delivered.
+func (w *Worker) download(job *streamrip.DownloadJob, callback DownloadCallback) error {
+	callback(job, streamrip.Progress{Status: "starting"})
 
-	// Start progress handler goroutine
+	progressCh := make(chan streamrip.Progress, 10)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		for progress := range progressCh {
-			w.callback(job, progress)
+			callback(job, progress)
 		}
 	}()
 
 	// Execute download: rip id <source> album <albumID>
 	err := w.client.Download(job.Album.ID, job.Source, progressCh)
+	close(progressCh)
+	<-done
 	return err
 }

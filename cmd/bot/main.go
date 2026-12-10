@@ -2,14 +2,23 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
+	"tlmsc/internal/api"
+	"tlmsc/internal/beets"
 	"tlmsc/internal/config"
+	"tlmsc/internal/cover"
+	"tlmsc/internal/crate"
 	"tlmsc/internal/download"
+	"tlmsc/internal/navidrome"
+	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 	"tlmsc/internal/telegram"
 )
@@ -18,16 +27,12 @@ func main() {
 	// Load configuration
 	cfg := config.LoadFromEnv()
 
-	if cfg.TelegramToken == "" {
-		fmt.Println("Error: TELEGRAM_BOT_TOKEN environment variable not set")
-		os.Exit(1)
-	}
-
-	// Refusing to start is deliberate, and matches segundo's router: the bot now
-	// lives in a shared supergroup, and without an allow-list anyone who can see
-	// the group could spend Carlos's download quota and write to his library.
-	// Defaulting to "open" would make that the state nobody notices.
-	if cfg.AllowedIDs == "" {
+	// Telegram is optional now, but if it runs it must have an allow-list.
+	// Refusing to start is deliberate, and matches segundo's router: the bot
+	// lives in a shared supergroup, and without an allow-list anyone who can
+	// see the group could spend Carlos's download quota and write to his
+	// library. Defaulting to "open" would make that the state nobody notices.
+	if cfg.TelegramToken != "" && cfg.AllowedIDs == "" {
 		fmt.Println("Error: TELEGRAM_ALLOWED_IDS not set — without an allow-list the bot is open to anyone")
 		os.Exit(1)
 	}
@@ -36,6 +41,7 @@ func main() {
 		fmt.Println("Debug mode enabled")
 		fmt.Printf("Staging path: %s\n", cfg.StagingPath)
 		fmt.Printf("Search sources: %v\n", cfg.Sources)
+		fmt.Printf("Database: %s\n", cfg.DBPath)
 	}
 
 	// Initialize clients
@@ -45,26 +51,120 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Initialize bot
+	jobStore, err := store.NewStore(cfg.DBPath)
+	if err != nil {
+		fmt.Printf("Error opening job database: %v\n", err)
+		os.Exit(1)
+	}
+	defer jobStore.Close()
+
+	library := navidrome.NewClient(cfg.NavidromeURL, cfg.NavidromeUser, cfg.NavidromePassword)
+	if library.Enabled() {
+		fmt.Printf("[navidrome] Using %s as %s for library checks and rescans\n", cfg.NavidromeURL, cfg.NavidromeUser)
+	} else {
+		fmt.Println("[navidrome] NAVIDROME_URL, NAVIDROME_USER or NAVIDROME_PASSWORD not set: library check and rescan disabled")
+	}
+
+	downloadWorker := download.NewWorker(streamripClient, cfg.DebugMode)
+	importer := beets.NewImporter(cfg.StagingPath, cfg.DebugMode)
+
+	svc := crate.NewService(jobStore, crate.Deps{
+		Sources:  cfg.Sources,
+		Search:   streamripClient.Search,
+		Lookup:   cover.Lookup,
+		Download: downloadWorker.Download,
+		Import:   importer.ImportLatest,
+		HasAlbum: library.HasAlbum,
+		Rescan:   library.StartScan,
+	}, cfg.DebugMode)
+
+	// Setup context for graceful shutdown
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Channel for signaling shutdown
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+
+	var wg sync.WaitGroup
+
+	// Telegram bot, if configured. It must subscribe to job updates before
+	// the worker starts.
+	if cfg.TelegramToken != "" {
+		tgBot := startTelegram(ctx, &wg, cfg, svc)
+		if tgBot == nil {
+			os.Exit(1)
+		}
+	} else {
+		fmt.Println("[telegram] TELEGRAM_BOT_TOKEN not set: bot disabled, API only")
+	}
+
+	// Start the download worker; it resumes interrupted jobs first.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := svc.Run(ctx); err != nil && err != context.Canceled {
+			fmt.Printf("[crate] Worker error: %v\n", err)
+		}
+	}()
+
+	// Start the HTTP API
+	if cfg.CrateToken == "" {
+		fmt.Println("[crate] CRATE_TOKEN not set: API is unauthenticated")
+	}
+	server := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           api.NewServer(svc, cfg.CrateToken).Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		fmt.Printf("[crate] API listening on %s\n", cfg.Addr)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Printf("[crate] API server error: %v\n", err)
+			sigChan <- syscall.SIGTERM
+		}
+	}()
+
+	fmt.Println("Crate is running. Press Ctrl+C to exit.")
+
+	// Wait for shutdown signal
+	<-sigChan
+	fmt.Println("\nShutting down...")
+
+	// Cancel all goroutines
+	cancel()
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		fmt.Printf("[crate] API shutdown: %v\n", err)
+	}
+
+	// Wait for all goroutines to finish
+	wg.Wait()
+
+	fmt.Println("Crate stopped gracefully")
+}
+
+// startTelegram builds the bot on the shared tool layer and starts polling.
+// It returns nil if the bot could not be set up.
+func startTelegram(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, svc *crate.Service) *telegram.Bot {
 	tgBot, err := telegram.NewBot(cfg.TelegramToken, cfg.AllowedIDs, cfg.DebugMode)
 	if err != nil {
 		fmt.Printf("Error initializing bot: %v\n", err)
-		os.Exit(1)
+		return nil
 	}
 
 	me, err := tgBot.GetMe()
 	if err != nil {
 		fmt.Printf("Error getting bot info: %v\n", err)
-		os.Exit(1)
+		return nil
 	}
 
 	fmt.Printf("Bot @%s started successfully\n", me.UserName)
 
-	// Initialize download queue
-	downloadQueue := download.NewQueue(10)
-
-	// Initialize handlers
-	handlers := telegram.NewHandlers(tgBot, streamripClient, downloadQueue, cfg.StagingPath, cfg.Sources, cfg.DebugMode)
+	handlers := telegram.NewHandlers(tgBot, svc, cfg.StagingPath, cfg.DebugMode)
 
 	// Register command handlers
 	tgBot.RegisterHandler("start", handlers.HandleStart)
@@ -81,33 +181,6 @@ func main() {
 	// Register callback handler
 	tgBot.RegisterCallbackHandler(handlers.HandleCallback)
 
-	// Setup context for graceful shutdown
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Channel for signaling shutdown
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
-	var wg sync.WaitGroup
-
-	// Create progress callback for download worker
-	progressCallback := func(job *streamrip.DownloadJob, progress streamrip.Progress) {
-		fmt.Printf("[download] Job %s: %s (%d%%)\n", job.ID, progress.Status, progress.Percent)
-		handlers.UpdateDownloadMessage(job, progress)
-	}
-
-	// Start download worker
-	downloadWorker := download.NewWorker(downloadQueue, streamripClient, progressCallback, cfg.DebugMode)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if err := downloadWorker.ProcessQueue(ctx); err != nil && err != context.Canceled {
-			fmt.Printf("Download worker error: %v\n", err)
-		}
-	}()
-
-	// Start telegram bot
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -115,19 +188,5 @@ func main() {
 			fmt.Printf("Bot error: %v\n", err)
 		}
 	}()
-
-	fmt.Println("Bot is running. Press Ctrl+C to exit.")
-
-	// Wait for shutdown signal
-	<-sigChan
-	fmt.Println("\nShutting down...")
-
-	// Cancel all goroutines
-	cancel()
-	downloadQueue.Close()
-
-	// Wait for all goroutines to finish
-	wg.Wait()
-
-	fmt.Println("Bot stopped gracefully")
+	return tgBot
 }

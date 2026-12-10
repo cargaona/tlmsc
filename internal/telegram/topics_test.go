@@ -32,32 +32,6 @@ func TestThreadOf(t *testing.T) {
 	}
 }
 
-func TestJobIDRoundTrip(t *testing.T) {
-	// Supergroup ids are negative and contain no underscore, but the field count
-	// is what the parser keys on — pin both.
-	for _, tgt := range []Target{
-		{ChatID: -1001234567890, ThreadID: 42},
-		{ChatID: 777, ThreadID: 0},
-	} {
-		id := newJobID(tgt, 55)
-		got, msgID, ok := parseJobID(id)
-		if !ok || got != tgt || msgID != 55 {
-			t.Errorf("round trip of %q: got %+v/%d ok=%v, want %+v/55", id, got, msgID, ok, tgt)
-		}
-	}
-}
-
-func TestParseJobIDRejectsOldFormat(t *testing.T) {
-	// The two-field form is what this code used before topics. Accepting it would
-	// mean guessing which field is missing and aiming an edit at some other
-	// message; failing loudly is the point.
-	for _, bad := range []string{"777_55", "777_0_55_9", "", "a_b_c"} {
-		if _, _, ok := parseJobID(bad); ok {
-			t.Errorf("parseJobID(%q) accepted a malformed id", bad)
-		}
-	}
-}
-
 func TestTargetParams(t *testing.T) {
 	p := tgbotapi.Params{}
 	Target{ChatID: -100, ThreadID: 42}.apply(p)

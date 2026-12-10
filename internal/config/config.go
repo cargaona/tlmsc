@@ -6,12 +6,27 @@ import (
 )
 
 type Config struct {
+	// TelegramToken is optional: without it the bot does not run, and the
+	// service is the JSON API alone.
 	TelegramToken string
 	AllowedIDs    string
 	StagingPath   string
 	BeetsDir      string
 	Sources       []string
 	DebugMode     bool
+
+	// DBPath is the SQLite file holding the job queue and history.
+	DBPath string
+	// Addr is where the HTTP API listens.
+	Addr string
+	// CrateToken, when set, is the bearer token /api/* requires.
+	CrateToken string
+
+	// Navidrome is used for the in-library check and the post-import
+	// rescan; it is off unless URL, user and password are all set.
+	NavidromeURL      string
+	NavidromeUser     string
+	NavidromePassword string
 }
 
 func LoadFromEnv() *Config {
@@ -22,6 +37,14 @@ func LoadFromEnv() *Config {
 		BeetsDir:      getEnv("BEETSDIR", "/config/beets"),
 		Sources:       sources(getEnv("MUSIC_SOURCES", "deezer")),
 		DebugMode:     getEnv("DEBUG", "false") == "true",
+
+		DBPath:     getEnv("CRATE_DB_PATH", "/data/crate/crate.db"),
+		Addr:       getEnv("CRATE_ADDR", ":8080"),
+		CrateToken: getEnv("CRATE_TOKEN", ""),
+
+		NavidromeURL:      getEnv("NAVIDROME_URL", ""),
+		NavidromeUser:     getEnv("NAVIDROME_USER", ""),
+		NavidromePassword: getEnv("NAVIDROME_PASSWORD", ""),
 	}
 
 	return cfg

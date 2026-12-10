@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -12,7 +13,22 @@ var httpClient = &http.Client{Timeout: 5 * time.Second}
 
 // deezerAlbum represents the relevant fields from Deezer's album API
 type deezerAlbum struct {
-	CoverBig string `json:"cover_big"`
+	CoverBig    string `json:"cover_big"`
+	Title       string `json:"title"`
+	NbTracks    int    `json:"nb_tracks"`
+	ReleaseDate string `json:"release_date"`
+	Artist      struct {
+		Name string `json:"name"`
+	} `json:"artist"`
+}
+
+// Info is what Deezer knows about an album. Zero fields are unknown.
+type Info struct {
+	CoverURL   string
+	Artist     string
+	Title      string
+	Year       int
+	TrackCount int
 }
 
 // deezerSearchResponse represents the Deezer search API response
@@ -25,34 +41,51 @@ type deezerSearchResponse struct {
 // For other sources, it falls back to searching Deezer by artist + title.
 // Returns empty string if no cover is found.
 func FetchCoverURL(albumID string, source string, artist string, title string) string {
-	if source == "deezer" {
-		if url := fetchDeezerCover(albumID); url != "" {
-			return url
-		}
-	}
-
-	// Fallback: search Deezer by artist + title
-	return searchDeezerCover(artist, title)
+	return Lookup(albumID, source, artist, title).CoverURL
 }
 
-// fetchDeezerCover fetches cover art directly from Deezer album API
-func fetchDeezerCover(albumID string) string {
-	resp, err := httpClient.Get(fmt.Sprintf("https://api.deezer.com/album/%s", albumID))
+// Lookup returns what Deezer knows about an album. For deezer albums it reads
+// the album itself (cover, artist, title, year, track count); otherwise, or if
+// that has no cover, it falls back to a cover found by artist + title.
+// Failures yield zero fields.
+func Lookup(albumID string, source string, artist string, title string) Info {
+	var info Info
+	if source == "deezer" {
+		info = fetchDeezerAlbum(albumID)
+	}
+	if info.CoverURL == "" {
+		info.CoverURL = searchDeezerCover(artist, title)
+	}
+	return info
+}
+
+// fetchDeezerAlbum fetches an album directly from Deezer's album API
+func fetchDeezerAlbum(albumID string) Info {
+	resp, err := httpClient.Get(fmt.Sprintf("https://api.deezer.com/album/%s", url.PathEscape(albumID)))
 	if err != nil {
-		return ""
+		return Info{}
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return ""
+		return Info{}
 	}
 
 	var album deezerAlbum
 	if err := json.NewDecoder(resp.Body).Decode(&album); err != nil {
-		return ""
+		return Info{}
 	}
 
-	return album.CoverBig
+	info := Info{
+		CoverURL:   album.CoverBig,
+		Artist:     album.Artist.Name,
+		Title:      album.Title,
+		TrackCount: album.NbTracks,
+	}
+	if len(album.ReleaseDate) >= 4 {
+		info.Year, _ = strconv.Atoi(album.ReleaseDate[:4])
+	}
+	return info
 }
 
 // searchDeezerCover searches Deezer for an album and returns the first cover
