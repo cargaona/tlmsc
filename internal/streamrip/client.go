@@ -2,7 +2,9 @@ package streamrip
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,9 +79,17 @@ func (c *Client) Download(albumID, source string, progressCh chan<- Progress) (s
 		return "", fmt.Errorf("download failed to start: %w", err)
 	}
 
+	// Read stderr to the end whatever happens, then Wait: returning before
+	// rip exits would let the caller look for audio while rip is still
+	// writing it. Lines end in \n or in \r (rich redraws progress with \r).
 	scanner := bufio.NewScanner(stderr)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxLineLength)
+	scanner.Split(scanLinesOrReturns)
 	for scanner.Scan() {
 		line := scanner.Text()
+		if line == "" {
+			continue
+		}
 		stderrTail.Write([]byte(line + "\n"))
 		if c.Debug {
 			fmt.Printf("[streamrip] %s\n", line)
@@ -89,14 +99,17 @@ func (c *Client) Download(albumID, source string, progressCh chan<- Progress) (s
 			progressCh <- *progress
 		}
 	}
-
-	if err := scanner.Err(); err != nil {
-		return ProblemLines(stdout.String() + "\n" + stderrTail.String()), fmt.Errorf("scanner error: %w", err)
+	scanErr := scanner.Err()
+	if scanErr != nil {
+		// Keep draining, or rip blocks on a full pipe and never exits.
+		fmt.Printf("[streamrip] reading rip's stderr: %v (still waiting for rip to exit)\n", scanErr)
+		io.Copy(&stderrTail, stderr)
 	}
 
+	waitErr := cmd.Wait()
 	problems := ProblemLines(stdout.String() + "\n" + stderrTail.String())
-	if err := cmd.Wait(); err != nil {
-		return problems, ripError("download", source, err, stdout.String(), stderrTail.String())
+	if waitErr != nil {
+		return problems, ripError("download", source, waitErr, stdout.String(), stderrTail.String())
 	}
 
 	// Send explicit completion status
@@ -106,6 +119,25 @@ func (c *Client) Download(albumID, source string, progressCh chan<- Progress) (s
 	}
 
 	return problems, nil
+}
+
+// maxLineLength is the longest stderr line Download parses; a longer one
+// is kept in the output tail but not parsed for progress.
+const maxLineLength = 1024 * 1024
+
+// scanLinesOrReturns is bufio.ScanLines that also ends a line at a bare
+// \r, so each progress redraw is its own line.
+func scanLinesOrReturns(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
+		return i + 1, data[:i], nil
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
 }
 
 // CheckStreamripInstalled checks if streamrip is installed

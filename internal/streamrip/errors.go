@@ -73,7 +73,24 @@ func ripError(action, source string, err error, stdout, stderr string) error {
 // outputTail returns the last lines of rip's output, cleaned of escapes and
 // box drawing, joined with " | " and capped in length.
 func outputTail(s string) string {
-	return OutputTail(s, outputTailLines, outputTailChars)
+	return OutputTail(dropNoise(s), outputTailLines, outputTailChars)
+}
+
+// noiseLine matches lines rip prints on every healthy download that say
+// nothing about why one failed: urllib3's "Connection pool is full,
+// discarding connection: <host>. Connection pool size: 10" warning, which
+// rich wraps over several lines.
+var noiseLine = regexp.MustCompile(`(?i)connection pool is full|connection pool size: \d+|^connection: [a-z0-9.-]+\.?$`)
+
+// dropNoise removes noiseLine lines from rip's output.
+func dropNoise(s string) string {
+	var kept []string
+	for _, l := range strings.Split(cleanOutput(s), "\n") {
+		if !noiseLine.MatchString(strings.TrimSpace(l)) {
+			kept = append(kept, l)
+		}
+	}
+	return strings.Join(kept, "\n")
 }
 
 // OutputTail returns the last maxLines non-empty lines of a CLI's output,
@@ -102,10 +119,11 @@ func OutputTail(s string, maxLines, maxChars int) string {
 var problemLine = regexp.MustCompile(`(?i)\b(error|warning|warn|failed|unable|not available|non-?streamable|skipping|quality)\b`)
 
 // ProblemLines returns the last few warning and error lines of rip's output,
-// cleaned and joined with " | ", or "" if there are none.
+// cleaned, without benign noise (see noiseLine), and joined with " | ", or
+// "" if there are none.
 func ProblemLines(output string) string {
 	var kept []string
-	for _, l := range strings.Split(cleanOutput(output), "\n") {
+	for _, l := range strings.Split(dropNoise(output), "\n") {
 		if l = strings.TrimSpace(l); l != "" && problemLine.MatchString(l) {
 			kept = append(kept, l)
 		}
