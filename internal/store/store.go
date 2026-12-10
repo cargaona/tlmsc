@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -35,7 +36,10 @@ type Job struct {
 	Reason   string `json:"reason"`
 	// Folder is the staging folder rip downloaded the album into, kept so a
 	// failed import can be retried. Internal: not part of the API.
-	Folder    string    `json:"-"`
+	Folder string `json:"-"`
+	// ServedBy is where the album actually came from, read off Folder (see
+	// ServedBy); empty until the download has landed.
+	ServedBy  string    `json:"served_by,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -43,6 +47,24 @@ type Job struct {
 // Active reports whether the job is still waiting or being worked on.
 func (j *Job) Active() bool {
 	return j.Status == StatusQueued || j.Status == StatusDownloading || j.Status == StatusImporting
+}
+
+// slskdFolderTag ends the staging folder of an album Soulseek served; it
+// matches slskd.FolderTag.
+const slskdFolderTag = "[slskd]"
+
+// ServedBy is the source that served a job, from its staging folder:
+// "slskd" for a folder slskd filled, else the job's source, and "" while
+// there is no folder yet. Deriving it from the folder keeps it out of the
+// schema.
+func ServedBy(source, folder string) string {
+	switch {
+	case folder == "":
+		return ""
+	case strings.HasSuffix(filepath.Base(folder), slskdFolderTag):
+		return "slskd"
+	}
+	return source
 }
 
 // migrations are applied in order; the index+1 of each is its schema version.
@@ -239,6 +261,7 @@ func scanJob(scan func(dest ...any) error) (*Job, error) {
 		&j.Status, &j.Percent, &j.Reason, &j.Folder, &created, &updated); err != nil {
 		return nil, err
 	}
+	j.ServedBy = ServedBy(j.Source, j.Folder)
 	j.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
 	j.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
 	return &j, nil

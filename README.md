@@ -153,6 +153,13 @@ NAVIDROME_URL=http://navidrome:4533
 NAVIDROME_USER=crate
 NAVIDROME_PASSWORD=secret
 
+# Soulseek through slskd (optional; see "Soulseek (slskd)" below). The first
+# three must all be set, otherwise every album comes from Deezer.
+SLSKD_URL=http://slskd:5030
+SLSKD_API_KEY=a-key-from-slskd-web.authentication.api_keys
+SLSKD_DOWNLOADS_PATH=/data/slskd/downloads   # slskd's downloads dir, as Crate sees it
+SLSKD_TIMEOUT=20m                            # a transfer unfinished by then falls back to Deezer
+
 # ListenBrainz inbox (optional; see "Inbox" below). Empty user = off.
 LISTENBRAINZ_USER=your_listenbrainz_name
 LISTENBRAINZ_TOKEN=                  # secret; optional, the data read is public
@@ -265,7 +272,9 @@ A candidate: `source`, `album_id`, `artist`, `title`, `year`, `track_count`,
 sources that could not be searched, e.g. an expired Deezer ARL.
 
 A job: `id`, `source`, `album_id`, `artist`, `title`, `year`, `cover_url`,
-`status`, `percent`, `reason`, `created_at`, `updated_at`. Status moves
+`status`, `percent`, `reason`, `served_by`, `created_at`, `updated_at`.
+`served_by` (once the album has landed in staging) is where it actually
+came from: `slskd` or `deezer`; `source` stays the search source. Status moves
 `queued` → `downloading` → `importing` → `done`, or ends in `failed` (with a
 `reason`) or `canceled`. Only queued jobs can be canceled. A job whose
 album downloaded but failed to import keeps its staging folder, and
@@ -295,6 +304,35 @@ checks and rescans off for 10 minutes, with one `[navidrome]` log line,
 instead of tripping Navidrome's login limiter with every search result. If Navidrome refuses `startScan` (it may, for a non-admin user),
 the error is logged with `[navidrome]` and the job still succeeds; Navidrome's
 file watcher normally picks the files up anyway.
+
+## Soulseek (slskd)
+
+With `SLSKD_URL`, `SLSKD_API_KEY` and `SLSKD_DOWNLOADS_PATH` set, a Deezer
+album is first looked for on Soulseek through an [slskd](https://github.com/slskd/slskd)
+server; search stays on Deezer, which supplies the artist, title and track
+count. If any of the three is unset the log says `[slskd] ... disabled` once
+and everything comes from Deezer as before.
+
+For each job Crate searches slskd for "artist title" (`POST /api/v0/searches`,
+polled up to 15 s), groups the response files by user and folder, and keeps
+the folders whose audio file count equals Deezer's track count exactly. FLAC
+ranks above MP3 at 320 kbps or more, which ranks above everything else;
+a folder with any MP3 under 192 kbps is dropped. Ties go to a free upload
+slot, then upload speed, then the shorter queue. The best folder's audio
+files are enqueued (`POST /api/v0/transfers/downloads/{username}`, the next
+folder if that user refuses) and polled. When every file has succeeded,
+they are moved from `SLSKD_DOWNLOADS_PATH/<remote folder name>` (slskd's
+default `transfers.download.destination.subdirectory: ${SOURCE_DIRECTORY}`)
+into `STAGING_PATH/Artist - Title (Year) [slskd]` and imported by beets like
+any other job. No acceptable folder, a refused enqueue, a failed file, or a
+transfer unfinished after `SLSKD_TIMEOUT` (default `20m`; unfinished
+transfers are canceled) sends the job to rip and Deezer instead. The job's
+`served_by`, and the web queue's "via Soulseek" / "via Deezer", say which one
+served it.
+
+slskd and Crate must share the downloads directory (one volume mounted in
+both, `SLSKD_DOWNLOADS_PATH` being its path in Crate), and Crate must be able
+to move files out of it. The API key needs the readwrite role.
 
 ## Inbox
 

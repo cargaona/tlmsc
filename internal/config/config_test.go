@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 func TestSources(t *testing.T) {
@@ -36,6 +37,16 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	cfg := LoadFromEnv()
 	if cfg.TelegramToken != "" || cfg.DBPath != "/data/crate/crate.db" || cfg.Addr != ":8080" || cfg.CrateToken != "" || cfg.NavidromeURL != "" {
 		t.Errorf("defaults = %+v", cfg)
+	}
+}
+
+func TestSlskdTimeout(t *testing.T) {
+	cases := map[string]time.Duration{"": 20 * time.Minute, "5m": 5 * time.Minute, "90s": 90 * time.Second, "soon": 20 * time.Minute, "-1m": 20 * time.Minute}
+	for raw, want := range cases {
+		t.Setenv("SLSKD_TIMEOUT", raw)
+		if got := LoadFromEnv().SlskdTimeout; got != want {
+			t.Errorf("SLSKD_TIMEOUT=%q: got %s, want %s", raw, got, want)
+		}
 	}
 }
 

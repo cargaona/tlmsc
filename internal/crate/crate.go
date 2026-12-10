@@ -15,6 +15,7 @@ import (
 	"tlmsc/internal/beets"
 	"tlmsc/internal/cover"
 	"tlmsc/internal/download"
+	"tlmsc/internal/slskd"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 )
@@ -93,6 +94,10 @@ type Deps struct {
 	HasAlbum func(artist, album string) (bool, error)
 	// Rescan asks the library server to pick up new files.
 	Rescan func() error
+	// Soulseek, when set, is tried before Download for Deezer albums: it
+	// fetches the album into a staging folder and returns that folder. Its
+	// errors are only logged; the job then falls back to Download.
+	Soulseek func(album slskd.Album, progress func(percent int)) (string, error)
 }
 
 // Service owns the job store and the single download worker.
@@ -439,6 +444,12 @@ func (s *Service) process(job *store.Job) {
 	fmt.Printf("[crate] Job %d: downloading %s %s\n", job.ID, job.Source, job.AlbumID)
 	s.setStatus(job, store.StatusDownloading, 0, "")
 
+	if folder := s.soulseek(job); folder != "" {
+		s.setFolder(job, folder)
+		s.importJob(job)
+		return
+	}
+
 	dj := &streamrip.DownloadJob{
 		ID: strconv.FormatInt(job.ID, 10),
 		Album: streamrip.Album{
@@ -471,12 +482,72 @@ func (s *Service) process(job *store.Job) {
 		s.setStatus(job, store.StatusFailed, job.Percent, reason)
 		return
 	}
+	s.setFolder(job, folder)
+	s.importJob(job)
+}
+
+// setFolder records the staging folder a job's album landed in, and with
+// it the source that served it.
+func (s *Service) setFolder(job *store.Job, folder string) {
 	job.Folder = folder
+	job.ServedBy = store.ServedBy(job.Source, folder)
 	if err := s.store.SetFolder(job.ID, folder); err != nil {
 		fmt.Printf("[crate] %v\n", err)
 	}
+}
 
-	s.importJob(job)
+// soulseek tries to get a Deezer job's album from Soulseek and returns its
+// staging folder, or "" if the job should go to rip instead: slskd is off,
+// the track count is unknown, or slskd found, fetched or landed nothing.
+func (s *Service) soulseek(job *store.Job) string {
+	if s.deps.Soulseek == nil || job.Source != "deezer" {
+		return ""
+	}
+	// A job requeued after slskd had landed it: the files are in staging.
+	if store.ServedBy(job.Source, job.Folder) == "slskd" && s.deps.HasAudio(job.Folder) {
+		fmt.Printf("[slskd] Job %d: reusing %s\n", job.ID, job.Folder)
+		return job.Folder
+	}
+
+	tracks := s.trackCount(job)
+	if tracks <= 0 {
+		fmt.Printf("[slskd] Job %d: track count unknown, using deezer\n", job.ID)
+		return ""
+	}
+	album := slskd.Album{Artist: job.Artist, Title: job.Title, Year: job.Year, Tracks: tracks}
+	lastPercent := 0
+	folder, err := s.deps.Soulseek(album, func(pct int) {
+		pct = min(max(pct, 0), 99)
+		if pct == lastPercent {
+			return
+		}
+		lastPercent = pct
+		s.setStatus(job, store.StatusDownloading, pct, "")
+	})
+	if err == nil && (folder == "" || !s.deps.HasAudio(folder)) {
+		err = fmt.Errorf("no audio files in %q", folder)
+	}
+	if err != nil {
+		fmt.Printf("[slskd] Job %d: %v; falling back to deezer\n", job.ID, err)
+		if lastPercent != 0 {
+			s.setStatus(job, store.StatusDownloading, 0, "")
+		}
+		return ""
+	}
+	fmt.Printf("[slskd] Job %d: served by slskd\n", job.ID)
+	return folder
+}
+
+// trackCount is how many tracks a job's album has, from the search that
+// found it or else from Deezer; 0 if unknown.
+func (s *Service) trackCount(job *store.Job) int {
+	s.mu.Lock()
+	c, ok := s.seen[seenKey(job.Source, job.AlbumID)]
+	s.mu.Unlock()
+	if ok && c.TrackCount > 0 {
+		return c.TrackCount
+	}
+	return s.deps.Lookup(job.AlbumID, job.Source, job.Artist, job.Title).TrackCount
 }
 
 // findAudio returns the staging folder of a job whose download finished,

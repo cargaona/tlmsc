@@ -448,6 +448,8 @@ func sourceName(source string) string {
 		return "Tidal"
 	case "soundcloud":
 		return "SoundCloud"
+	case "slskd":
+		return "Soulseek"
 	}
 	return source
 }
