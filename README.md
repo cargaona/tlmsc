@@ -254,7 +254,7 @@ touches neither rip nor Navidrome, so it is safe as a liveness probe.
 | `POST` | `/api/requests` | `{"source":"deezer","album_id":"302127"}` | `202` with the job; a repeat request for an unfinished album returns the existing job |
 | `GET`  | `/api/jobs` | `?limit=50` (optional, max 500) | `{"jobs":[...]}`, newest first |
 | `POST` | `/api/jobs/{id}/cancel` | | `200` with the canceled job; `409` if it already started; `404` if unknown |
-| `POST` | `/api/jobs/{id}/retry-import` | | `202` with the job, now `importing`; `409` with the reason if it is not a failed import or its files left staging; `404` if unknown |
+| `POST` | `/api/jobs/{id}/retry-import` | | `202` with the job, now `importing`; `409` with the reason if it is not a failed job, or its folder or audio cannot be found in staging; `404` if unknown |
 | `GET`  | `/api/library/has` | `?artist=...&album=...` | `{"in_library":true}` |
 | `GET`  | `/api/inbox` | `?state=new` (default; also `accepted`, `dismissed`, `auto`, `all`) | `{"items":[...],"new":3}`, newest first |
 | `POST` | `/api/inbox/{id}/accept` | | `202` with `{"item","job"}`; `409` with the reason if it is not new or has no Deezer match; `404` if unknown |
@@ -269,10 +269,12 @@ A job: `id`, `source`, `album_id`, `artist`, `title`, `year`, `cover_url`,
 `queued` → `downloading` → `importing` → `done`, or ends in `failed` (with a
 `reason`) or `canceled`. Only queued jobs can be canceled. A job whose
 album downloaded but failed to import keeps its staging folder, and
-`retry-import` (the web UI's "Retry import" button) runs beets on it again.
-A rip run that leaves no audio files (only `cover.jpg`, as with a free
-Deezer account asked for lossless) fails as a download, quoting rip's
-warnings, and never reaches beets. Import failures say why: beets' own
+`retry-import` (the web UI's "Retry import" button, shown on every failed
+job) runs beets on it again; a failed job with no folder recorded gets it
+looked up again (named for the album, or modified since the job was
+created). Once rip has exited, a run that leaves no audio files (say, only
+`cover.jpg`) fails as a download after a few more looks over ~10 s, quoting
+rip's warnings, and never reaches beets. Import failures say why: beets' own
 output tail, plus a plain reason for a duplicate or an incremental skip. Jobs found
 `downloading` or `importing` at startup were interrupted and are queued again.
 
@@ -359,7 +361,7 @@ behind the same `CRATE_TOKEN` bearer auth as `/api/*`.
 | `request_download` | `source`, `album_id` | the job |
 | `list_jobs` | | the 20 most recent jobs: `job_id`, `status`, `percent`, `reason`, ... |
 | `cancel_job` | `job_id` | the canceled job; an error if it does not exist or already started |
-| `retry_import` | `job_id` | the job, now importing; an error if it is not a failed import or its files left staging |
+| `retry_import` | `job_id` | the job, now importing; an error if it is not a failed job or its files left staging |
 | `library_has` | `artist`, `album` | `{"in_library": true}` |
 | `inbox_list` | `state` (optional, default `new`) | `items` (`inbox_id`, `origin`, `artist`, `title`, `release_date`, `deezer_id`, `state`, `job_id`, ...) |
 | `inbox_accept` | `inbox_id` | the item, now `accepted`, and its job; an error if it is not new or has no Deezer match |

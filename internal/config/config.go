@@ -15,6 +15,10 @@ type Config struct {
 	BeetsDir      string
 	Sources       []string
 	DebugMode     bool
+	// QobuzConfigured is true when QOBUZ_EMAIL and QOBUZ_PASSWORD are both
+	// set (the entrypoint only writes Qobuz credentials then). Without it a
+	// failed download never falls back to Qobuz.
+	QobuzConfigured bool
 
 	// DBPath is the SQLite file holding the job queue and history.
 	DBPath string
@@ -59,6 +63,8 @@ func LoadFromEnv() *Config {
 		BeetsDir:      getEnv("BEETSDIR", "/config/beets"),
 		Sources:       sources(getEnv("MUSIC_SOURCES", "deezer")),
 		DebugMode:     getEnv("DEBUG", "false") == "true",
+
+		QobuzConfigured: getEnv("QOBUZ_EMAIL", "") != "" && getEnv("QOBUZ_PASSWORD", "") != "",
 
 		DBPath:     getEnv("CRATE_DB_PATH", "/data/crate/crate.db"),
 		Addr:       getEnv("CRATE_ADDR", ":8080"),

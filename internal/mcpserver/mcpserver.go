@@ -25,7 +25,7 @@ const maxJobs = 20
 const instructions = "Crate downloads albums into a music library. " +
 	"Use search_release to find an album, then request_download with its source and album_id. " +
 	"Follow progress with list_jobs; cancel_job only works while a job is still queued. " +
-	"If a job failed after downloading, retry_import runs the import again. " +
+	"If a job failed and its album is in staging, retry_import runs the import again. " +
 	"library_has checks whether the library already holds an album. " +
 	"inbox_list shows albums suggested by ListenBrainz; inbox_accept downloads one, inbox_dismiss hides it."
 

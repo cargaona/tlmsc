@@ -77,7 +77,7 @@ func main() {
 		fmt.Println("[navidrome] NAVIDROME_URL, NAVIDROME_USER or NAVIDROME_PASSWORD not set: library check and rescan disabled")
 	}
 
-	downloadWorker := download.NewWorker(streamripClient, cfg.DebugMode)
+	downloadWorker := download.NewWorker(streamripClient, cfg.QobuzConfigured, cfg.DebugMode)
 	importer := beets.NewImporter(cfg.StagingPath, cfg.DebugMode)
 
 	svc := crate.NewService(jobStore, crate.Deps{

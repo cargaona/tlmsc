@@ -11,17 +11,36 @@ import (
 type DownloadCallback func(job *streamrip.DownloadJob, progress streamrip.Progress)
 
 // Worker runs one download at a time through rip, falling back to the other
-// source once if the first one fails. Queueing lives in the crate package,
-// which keeps jobs in SQLite.
+// source once if the first one fails and that source is configured.
+// Queueing lives in the crate package, which keeps jobs in SQLite.
 type Worker struct {
 	client *streamrip.Client
-	debug  bool
+	// qobuz is whether Qobuz credentials are configured; without them a
+	// Deezer failure is final instead of a second rip run that can only
+	// fail (or, worse, hide the first error).
+	qobuz bool
+	debug bool
 }
 
-func NewWorker(client *streamrip.Client, debug bool) *Worker {
+// NewWorker builds a Worker. qobuzConfigured enables the Qobuz fallback.
+func NewWorker(client *streamrip.Client, qobuzConfigured, debug bool) *Worker {
 	return &Worker{
 		client: client,
+		qobuz:  qobuzConfigured,
 		debug:  debug,
+	}
+}
+
+// fallback returns the source to retry a failed job on, or "" if there is
+// none: Qobuz only when it is configured, Deezer (the default) always.
+func (w *Worker) fallback(source string) string {
+	switch {
+	case source == "qobuz":
+		return "deezer"
+	case w.qobuz:
+		return "qobuz"
+	default:
+		return ""
 	}
 }
 
@@ -47,17 +66,12 @@ func (w *Worker) Download(job *streamrip.DownloadJob, callback DownloadCallback)
 			reasons = append(reasons, streamrip.AuthFailureMessage(job.Source))
 		}
 
-		if job.Retries >= 1 {
+		next := w.fallback(job.Source)
+		if job.Retries >= 1 || next == "" {
 			break
 		}
 		job.Retries++
-
-		// Swap to fallback source
-		if job.Source == "qobuz" {
-			job.Source = "deezer"
-		} else {
-			job.Source = "qobuz"
-		}
+		job.Source = next
 		if w.debug {
 			fmt.Printf("[worker] Retrying with fallback source: %s\n", job.Source)
 		}
