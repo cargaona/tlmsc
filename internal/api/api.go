@@ -38,6 +38,9 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancel)
 	api.HandleFunc("POST /api/jobs/{id}/retry-import", s.handleRetryImport)
 	api.HandleFunc("GET /api/library/has", s.handleLibraryHas)
+	api.HandleFunc("GET /api/inbox", s.handleInbox)
+	api.HandleFunc("POST /api/inbox/{id}/accept", s.handleInboxAccept)
+	api.HandleFunc("POST /api/inbox/{id}/dismiss", s.handleInboxDismiss)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -210,4 +213,69 @@ func (s *Server) handleLibraryHas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"in_library": has})
+}
+
+// handleInbox lists inbox items, new ones unless ?state= says otherwise
+// (new, accepted, dismissed, auto or all), with the count of new items.
+func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
+	state := r.URL.Query().Get("state")
+	if state == "" {
+		state = store.InboxNew
+	}
+	if err := crate.CheckInboxState(state); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	items, err := s.crate.Inbox(state)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	n, err := s.crate.InboxNewCount()
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "new": n})
+}
+
+// handleInboxAccept requests an inbox item's album: 202 with the item and
+// its job, 409 with the item and why if it is not new or has no Deezer
+// match, 404 if unknown.
+func (s *Server) handleInboxAccept(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "id must be an integer")
+		return
+	}
+	res, err := s.crate.InboxAccept(id)
+	s.writeInboxResult(w, res, err, http.StatusAccepted)
+}
+
+// handleInboxDismiss hides an inbox item: 200 with the item, 409 if it is
+// not new, 404 if unknown.
+func (s *Server) handleInboxDismiss(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "id must be an integer")
+		return
+	}
+	res, err := s.crate.InboxDismiss(id)
+	s.writeInboxResult(w, res, err, http.StatusOK)
+}
+
+func (s *Server) writeInboxResult(w http.ResponseWriter, res *crate.InboxResult, err error, ok int) {
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	if res == nil {
+		writeError(w, http.StatusNotFound, "no such inbox item")
+		return
+	}
+	if res.Refused != "" {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": res.Refused, "item": res.Item})
+		return
+	}
+	writeJSON(w, ok, res)
 }
