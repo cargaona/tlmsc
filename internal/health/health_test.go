@@ -97,7 +97,7 @@ func TestDeezerCheckUnreachable(t *testing.T) {
 func fakeSlskd(t *testing.T, status int, body string) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v0/server" {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v0/application" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
 		}
 		if r.Header.Get("X-API-Key") != "key" {
@@ -118,9 +118,12 @@ func TestSlskdCheck(t *testing.T) {
 		body      string
 		want      string
 	}{
-		{"logged in", "key", 200, `{"address":"vps.slsknet.org","state":"Connected, LoggedIn","isConnected":true,"isLoggedIn":true}`, StatusOK},
-		{"connected, not logged in", "key", 200, `{"state":"Connected","isConnected":true,"isLoggedIn":false}`, StatusDown},
-		{"disconnected", "key", 200, `{"state":"Disconnected","isConnected":false,"isLoggedIn":false}`, StatusDown},
+		// The shape of slskd 0.26's GET /api/v0/application (State, trimmed).
+		{"logged in", "key", 200, `{"version":{"current":"0.26.2"},"server":{"address":"vps.slsknet.org:2271","state":"Connected, LoggedIn","isConnected":true,"isLoggedIn":true,"isTransitioning":false},"user":{"username":"crate"}}`, StatusOK},
+		{"connected, not logged in", "key", 200, `{"server":{"state":"Connected","isConnected":true,"isLoggedIn":false}}`, StatusDown},
+		{"disconnected", "key", 200, `{"server":{"state":"Disconnected","isConnected":false,"isLoggedIn":false}}`, StatusDown},
+		// The old /api/v0/server body has no "server": not taken for ok.
+		{"server-state shape", "key", 200, `{"state":"Connected, LoggedIn","isConnected":true,"isLoggedIn":true}`, StatusDown},
 		{"bad key", "wrong", 200, `{}`, StatusDown},
 		{"server error", "key", 500, ``, StatusDown},
 	}
@@ -286,4 +289,60 @@ func TestRunChecksAfterDelayAndPeriodically(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// While a source is not ok the checker re-checks on the short retry
+// interval; once everything is ok it goes back to the long one.
+func TestRunRetriesSoonerWhileDown(t *testing.T) {
+	dz := &scripted{status: StatusDown}
+	c := NewChecker(dz.check(SourceDeezer))
+	c.firstDelay = time.Millisecond
+	c.interval = time.Hour
+	c.retry = 5 * time.Millisecond
+
+	runs := func() int {
+		dz.mu.Lock()
+		defer dz.mu.Unlock()
+		return dz.runs
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		c.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for runs() < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d runs while down", runs())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Back up: the next round is ok, and after it the wait is the hour.
+	dz.mu.Lock()
+	dz.status = StatusOK
+	dz.mu.Unlock()
+	for {
+		if r, ok := c.Result(SourceDeezer); ok && r.OK() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("never saw the source ok")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	settled := runs()
+	time.Sleep(50 * time.Millisecond)
+	if n := runs(); n != settled {
+		t.Errorf("%d more runs after recovery, want none within the hour", n-settled)
+	}
+	if got := c.next(); got != time.Hour {
+		t.Errorf("next = %v with all ok, want the hour", got)
+	}
 }
