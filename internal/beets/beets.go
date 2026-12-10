@@ -3,6 +3,7 @@ package beets
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -165,20 +166,46 @@ func folderKey(s string) string {
 	return b.String()
 }
 
-var musicExts = []string{"*.flac", "*.mp3", "*.ogg", "*.m4a", "*.wav", "*.opus"}
+var musicExts = map[string]bool{".flac": true, ".mp3": true, ".ogg": true, ".m4a": true, ".wav": true, ".opus": true}
 
-// HasMusicFiles reports whether dir still holds audio files, at the top level
-// or one folder down.
+// maxMusicDepth is how many folders below the album folder HasMusicFiles
+// looks: "Disc N" folders need one; the rest is slack.
+const maxMusicDepth = 3
+
+// HasMusicFiles reports whether dir holds audio files, at the top level or
+// up to maxMusicDepth folders down ("Disc 1/", "Disc 2/"). It walks the
+// tree rather than globbing: streamrip names folders "... [FLAC]
+// [16B-44.1kHz]", and filepath.Glob reads those brackets as character
+// classes, so a glob under such a folder never matches anything.
 func HasMusicFiles(dir string) bool {
-	for _, ext := range musicExts {
-		if matches, _ := filepath.Glob(filepath.Join(dir, "*", ext)); len(matches) > 0 {
-			return true
+	found := false
+	errFound := errors.New("found")
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
 		}
-		if matches, _ := filepath.Glob(filepath.Join(dir, ext)); len(matches) > 0 {
-			return true
+		if d.IsDir() {
+			if path != dir && depth(dir, path) > maxMusicDepth {
+				return fs.SkipDir
+			}
+			return nil
 		}
+		if musicExts[strings.ToLower(filepath.Ext(path))] {
+			found = true
+			return errFound
+		}
+		return nil
+	})
+	return found
+}
+
+// depth is how many folders below root path is.
+func depth(root, path string) int {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return 0
 	}
-	return false
+	return strings.Count(rel, string(filepath.Separator)) + 1
 }
 
 // CleanupDir removes an album directory if beets has moved all music files
