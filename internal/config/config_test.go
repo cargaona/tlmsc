@@ -38,3 +38,21 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 		t.Errorf("defaults = %+v", cfg)
 	}
 }
+
+func TestQobuzConfigured(t *testing.T) {
+	for _, c := range []struct {
+		email, password string
+		want            bool
+	}{
+		{"", "", false},
+		{"a@b.c", "", false},
+		{"", "secret", false},
+		{"a@b.c", "secret", true},
+	} {
+		t.Setenv("QOBUZ_EMAIL", c.email)
+		t.Setenv("QOBUZ_PASSWORD", c.password)
+		if got := LoadFromEnv().QobuzConfigured; got != c.want {
+			t.Errorf("email %q password %q: QobuzConfigured = %v, want %v", c.email, c.password, got, c.want)
+		}
+	}
+}
