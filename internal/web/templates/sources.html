@@ -1,3 +1,12 @@
-{{define "source-banner"}}{{if .}}<div class="source-banner" role="status">
-  {{range .}}<p class="source-problem {{.Status}}"><strong>{{if eq .Status "down"}}Down{{else}}Degraded{{end}}:</strong> {{.Message}}{{if .Details}} <span class="muted">{{.Details}}</span>{{end}}</p>
-  {{end}}</div>{{end}}{{end}}
+{{define "source-banner"}}{{if .}}<div id="source-banner" class="source-banner" role="status" data-key="{{range .}}{{.Source}}:{{.Status}}:{{.Message}};{{end}}">
+  <ul class="source-list">{{range .}}<li class="source-problem {{.Status}}">
+    <span class="source-icon" aria-hidden="true">{{if eq .Status "down"}}✕{{else}}!{{end}}</span>
+    <span class="sr-only">{{if eq .Status "down"}}Down:{{else}}Degraded:{{end}}</span>
+    {{if .Details}}<details class="source-more"><summary class="source-msg">{{.Message}}</summary><p class="source-details">{{.Details}}</p></details>
+    {{else}}<span class="source-msg">{{.Message}}</span>{{end}}
+  </li>{{end}}</ul>
+  <div class="source-actions">
+    <button type="button" class="btn ghost small" hx-post="/sources/refresh" hx-target="#source-banner" hx-swap="outerHTML" hx-disabled-elt="this" title="Check every source again now"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="recheck-label">Re-check</span></button>
+    <button type="button" class="btn ghost small banner-dismiss" aria-label="Hide until the next session">✕</button>
+  </div>
+</div>{{end}}{{end}}

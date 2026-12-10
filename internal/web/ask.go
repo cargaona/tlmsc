@@ -44,9 +44,7 @@ func (s *Server) handleAskPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data := pageData{Queue: s.queue(), LoggedIn: s.token != "", Skeletons: make([]int, 6), Tab: "ask",
-		Inbox: s.inbox(), PushKey: s.pushKey(), Ask: true}
-	s.render(w, http.StatusOK, "page", data)
+	s.render(w, http.StatusOK, "page", s.page(r, "ask"))
 }
 
 // askActionsData is what the buttons and notes under an answer need.

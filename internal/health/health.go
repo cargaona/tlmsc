@@ -31,6 +31,9 @@ const (
 	firstDelay = 10 * time.Second
 	// interval is how often the checks run after the first round.
 	interval = time.Hour
+	// retryInterval replaces interval while any source is not ok, so a fix
+	// shows up within minutes rather than an hour.
+	retryInterval = 5 * time.Minute
 	// checkTimeout bounds one source's check.
 	checkTimeout = 20 * time.Second
 	// minRecheck is how soon an on-demand round may follow the last one;
@@ -61,8 +64,9 @@ type Check struct {
 	Run    func(ctx context.Context) Result
 }
 
-// Checker runs the checks at startup and every hour, and on demand, and
-// keeps the last result per source.
+// Checker runs the checks at startup and every hour (every five minutes
+// while a source is down or degraded), and on demand, and keeps the last
+// result per source.
 type Checker struct {
 	checks []Check
 
@@ -79,6 +83,7 @@ type Checker struct {
 	now        func() time.Time
 	firstDelay time.Duration
 	interval   time.Duration
+	retry      time.Duration
 }
 
 // NewChecker builds a checker for the given checks, run in that order.
@@ -89,6 +94,7 @@ func NewChecker(checks ...Check) *Checker {
 		now:        time.Now,
 		firstDelay: firstDelay,
 		interval:   interval,
+		retry:      retryInterval,
 	}
 }
 
@@ -136,8 +142,8 @@ func (c *Checker) Results() []Result {
 	return out
 }
 
-// Run checks every source after firstDelay and then every interval, until
-// ctx is canceled.
+// Run checks every source after firstDelay and then every interval, or
+// every retry while a source is not ok, until ctx is canceled.
 func (c *Checker) Run(ctx context.Context) {
 	if len(c.checks) == 0 {
 		return
@@ -151,8 +157,18 @@ func (c *Checker) Run(ctx context.Context) {
 		case <-timer.C:
 		}
 		c.round(ctx)
-		timer.Reset(c.interval)
+		timer.Reset(c.next())
 	}
+}
+
+// next is the wait before the next scheduled round.
+func (c *Checker) next() time.Duration {
+	for _, r := range c.Results() {
+		if !r.OK() {
+			return c.retry
+		}
+	}
+	return c.interval
 }
 
 // CheckNow checks every source and returns the results. A round that ran

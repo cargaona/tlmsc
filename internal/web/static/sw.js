@@ -6,8 +6,15 @@ self.addEventListener("install", function () {
   self.skipWaiting();
 });
 
+// Crate never caches pages or assets here (the server versions its static
+// URLs instead). Any cache an older worker might have left is dropped.
 self.addEventListener("activate", function (event) {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches.keys()
+      .then(function (keys) { return Promise.all(keys.map(function (k) { return caches.delete(k); })); })
+      .catch(function () {})
+      .then(function () { return self.clients.claim(); })
+  );
 });
 
 self.addEventListener("push", function (event) {

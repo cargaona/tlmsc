@@ -27,7 +27,7 @@ func TestInboxOnPage(t *testing.T) {
 	rec := e.do(httptest.NewRequest("GET", "/", nil))
 	body := rec.Body.String()
 	mustContain(t, body,
-		`data-tab="inbox"`, `id="inbox-count" class="count">2<`, `id="inbox-count-top" class="count top-count">2<`,
+		`href="/inbox" data-tab="inbox"`, `id="inbox-count" class="count">2<`,
 		`id="inbox-`+strconv.FormatInt(a.ID, 10)+`"`, "Fresh Album", "Fresh Artist", "2026-12-01", `src="https://caa/1.jpg"`,
 		"New release", "via contre95", "No match",
 		`hx-post="/inbox/`+strconv.FormatInt(a.ID, 10)+`/accept"`, `hx-post="/inbox/`+strconv.FormatInt(b.ID, 10)+`/dismiss"`)

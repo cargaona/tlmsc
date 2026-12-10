@@ -199,10 +199,27 @@ source, and either "In library" or **Get**. An album the library holds only
 under another edition's name (Navidrome's "Perfecth (24 bits)" for Deezer's
 "Perfecth") shows "In library (another edition)": names match ignoring case,
 accents, punctuation and featured artists, and failing that with trailing
-qualifiers like "(Deluxe Edition)" or " - 2011 Remaster" dropped. The queue sits beside the results
-on a wide screen and behind the Queue tab on a phone, and refreshes every 3 s
-while something is downloading. On an iPhone, Share → Add to Home Screen
-installs it as a standalone app.
+qualifiers like "(Deluxe Edition)" or " - 2011 Remaster" dropped.
+
+One view shows at a time: Search, Inbox, Queue and Ask, from a rail on the
+left on a wide screen and a tab bar at the bottom on a phone. Each has its
+own URL (`/` or `/search?q=…`, `/inbox`, `/queue`, `/ask`), so Back and a
+reload land on the same view. The queue is a list in three sections: Active
+(its rows refresh every 3 s while something is queued, downloading or
+importing), Failed (the first sentence of why, with the full text under
+"details", and Retry import) and Recent (the last 20 done). "Clear finished"
+hides done and failed jobs from this browser's view (a cookie; nothing is
+deleted). On an iPhone, Share → Add to Home Screen installs it as a
+standalone app.
+
+Static files are linked with a content hash (`/static/app.css?v=…`), so a
+new build reaches browsers and the home-screen app at once; the pages
+themselves are never cached, and the service worker caches nothing.
+
+To look at the UI without any outside service, `go run ./cmd/preview` serves
+it at http://127.0.0.1:8090 over fake data (30 search results, 30 inbox
+items, a queue in every state, a degraded and a down source, and Ask with a
+canned model). `/ask?demo=<question>` asks on load, for screenshots.
 
 With `CRATE_TOKEN` set, `/login` asks for the token once and sets an HttpOnly,
 Secure, SameSite=Lax cookie for 180 days. The cookie holds an expiry and an
@@ -311,8 +328,10 @@ curl -s -H "Authorization: Bearer $CRATE_TOKEN" http://localhost:8080/api/jobs
 
 A dead Deezer ARL, or a Free one asked for FLAC, used to fail silently: rip
 "succeeded" and wrote only `cover.jpg`. Crate now checks its sources about
-10 seconds after startup, every hour, and on demand (`/api/sources?refresh=true`,
-MCP `source_status` with `refresh`), and keeps the last result of each:
+10 seconds after startup, every hour (every 5 minutes while a source is down
+or degraded), and on demand (`/api/sources?refresh=true`, MCP
+`source_status` with `refresh`, the banner's Re-check button), and keeps the
+last result of each:
 
 - **Deezer** (when `DEEZER_ARL` is set): the same `deezer.getUserData` call
   deezer-py, and so streamrip, logs in with. `USER_ID` 0 is **down** ("Deezer
@@ -322,10 +341,13 @@ MCP `source_status` with `refresh`), and keeps the last result of each:
   details say "expiry unknown". The ARL is never logged or returned.
 - **Soulseek** (when slskd is a download source: `SLSKD_URL`,
   `SLSKD_API_KEY` and `SLSKD_DOWNLOADS_PATH` set): slskd's
-  `GET /api/v0/server` must say connected and logged in.
+  `GET /api/v0/application` must say the server is connected and logged in.
+  That endpoint takes a ReadWrite key; `/api/v0/server` would need
+  Administrator.
 - **Navidrome** (when configured): one `ping`; a rejected login is down.
 
-Anything down or degraded shows as a banner at the top of the web UI, and
+Anything down or degraded shows as a compact banner at the top of the web UI
+(one line per source, details on tap, hidden for the session with ✕), and
 the change is pushed (Web Push, once per outage). When
 Deezer is down and Soulseek is not configured or down too, a new job fails at
 once with that message instead of running rip.
@@ -422,7 +444,7 @@ library already has (when Navidrome is configured) or that already have a
 job are skipped, and the inbox holds each album once (artist and title
 compared ignoring case and punctuation).
 
-In the web UI the Inbox tab (the Inbox button on a wide screen) shows the
+In the web UI the Inbox view shows the
 new items as cover cards with where they came from, ✓ to get one and ✕ to
 dismiss it; the badge counts what is waiting. The same is available as
 `/api/inbox` and the `inbox_*` MCP tools.

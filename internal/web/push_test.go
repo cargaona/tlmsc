@@ -71,7 +71,7 @@ func TestPushToggleAndServiceWorker(t *testing.T) {
 	key := withPush(t, e)
 
 	rec := e.do(httptest.NewRequest("GET", "/", nil))
-	mustContain(t, rec.Body.String(), `id="push-toggle"`, `data-key="`+key+`"`, `src="/static/push.js"`, `id="push-hint"`)
+	mustContain(t, rec.Body.String(), `id="push-toggle"`, `data-key="`+key+`"`, `src="/static/push.js?v=`, `id="push-hint"`)
 
 	// The inbox page carries the toggle too.
 	rec = e.do(httptest.NewRequest("GET", "/inbox", nil))

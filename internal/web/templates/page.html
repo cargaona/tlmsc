@@ -9,9 +9,9 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="referrer" content="same-origin">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="icon" href="{{asset "icon.svg"}}" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icons/180.png">
-<link rel="stylesheet" href="/static/app.css">{{end}}
+<link rel="stylesheet" href="{{asset "app.css"}}">{{end}}
 
 {{define "logo"}}<svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46" fill="currentColor"/><g fill="none" stroke="var(--logo-groove)" stroke-width="2"><circle cx="50" cy="50" r="24"/><circle cx="50" cy="50" r="31"/><circle cx="50" cy="50" r="38"/></g><circle cx="50" cy="50" r="16" fill="var(--accent)"/><circle cx="50" cy="50" r="3.5" fill="var(--bg)"/></svg>{{end}}
 
@@ -21,80 +21,75 @@
 {{template "head"}}
 <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true,"refreshOnHistoryMiss":true}'>
 <title>{{if .Query}}{{.Query}} · {{end}}Crate</title>
-<script src="/static/htmx.min.js" defer></script>
-<script src="/static/app.js" defer></script>
-{{if .PushKey}}<script src="/static/push.js" defer></script>{{end}}
-{{if .Ask}}<script src="/static/ask.js" defer></script>{{end}}
+<script src="{{asset "htmx.min.js"}}" defer></script>
+<script src="{{asset "app.js"}}" defer></script>
+{{if .PushKey}}<script src="{{asset "push.js"}}" defer></script>{{end}}
+{{if .Ask}}<script src="{{asset "ask.js"}}" defer></script>{{end}}
 </head>
 <body data-tab="{{.Tab}}">
-<header class="topbar">
-  <div class="topbar-inner">
-    <a class="brand" href="/" aria-label="Crate home">{{template "logo"}}<span>Crate</span></a>
-    <form class="search" action="/" method="get" role="search"
-          hx-get="/search" hx-target="#results" hx-push-url="true"
-          hx-indicator="#results-wrap" hx-sync="this:replace">
-      <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-      <input type="search" name="q" value="{{.Query}}" placeholder="Artist, album or Deezer link"
-             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-             enterkeyhint="search" aria-label="Search albums" required>
-      <button type="submit" class="btn primary search-go">Search</button>
-    </form>
-    {{if .Ask}}<button type="button" class="nav-ask btn ghost" data-tab="ask" aria-pressed="{{if eq .Tab "ask"}}true{{else}}false{{end}}">Ask</button>{{end}}
-    <button type="button" class="nav-inbox btn ghost" data-tab="inbox" aria-pressed="{{if eq .Tab "inbox"}}true{{else}}false{{end}}">Inbox{{template "inbox-count-top" (inboxBadges .Inbox.New false)}}</button>
-  </div>
-</header>
+<nav class="nav" aria-label="Sections">
+  <a class="brand" href="/" aria-label="Crate home">{{template "logo"}}<span>Crate</span></a>
+  <a class="nav-link" href="{{if .Query}}/search?q={{.Query}}{{else}}/{{end}}" data-tab="search"{{if eq .Tab "search"}} aria-current="page"{{end}}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <span class="nav-label">Search</span>
+  </a>
+  <a class="nav-link" href="/inbox" data-tab="inbox"{{if eq .Tab "inbox"}} aria-current="page"{{end}}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13l2.5-8h11L20 13v6H4z M4 13h5l1 2h4l1-2h5" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/></svg>
+    <span class="nav-label">Inbox</span>{{template "inbox-count" (inboxBadges .Inbox.New false)}}
+  </a>
+  <a class="nav-link" href="/queue" data-tab="queue"{{if eq .Tab "queue"}} aria-current="page"{{end}}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+    <span class="nav-label">Queue</span>{{template "count" .Queue}}
+  </a>
+  {{if .Ask}}<a class="nav-link" href="/ask" data-tab="ask"{{if eq .Tab "ask"}} aria-current="page"{{end}}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/></svg>
+    <span class="nav-label">Ask</span>
+  </a>{{end}}
+</nav>
+<main class="main">
 {{template "source-banner" sourceProblems}}
 <div class="layout">
-  <main id="results-wrap" class="results-wrap">
-    <div class="loading" role="status" aria-live="polite">
-      <p class="loading-text"><span class="spinner" aria-hidden="true"></span>Searching… this can take a few seconds</p>
-      <div class="grid" aria-hidden="true">
-        {{range $i := .Skeletons}}<div class="card skeleton"><div class="cover"></div><div class="card-body"><div class="line w80"></div><div class="line w50"></div></div></div>{{end}}
-      </div>
+  <section class="view view-search" aria-label="Search">
+    <div class="search-bar">
+      <a class="mobile-brand" href="/" aria-label="Crate home">{{template "logo"}}</a>
+      <form class="search" action="/" method="get" role="search"
+            hx-get="/search" hx-target="#results" hx-push-url="true"
+            hx-indicator="#results-wrap" hx-sync="this:replace">
+        <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <input type="search" name="q" value="{{.Query}}" placeholder="Artist, album or Deezer link"
+               autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+               enterkeyhint="search" aria-label="Search albums" required>
+        <button type="submit" class="btn primary search-go">Search</button>
+      </form>
     </div>
-    <div id="results">{{if .Searched}}{{template "results" .Results}}{{else}}{{template "empty"}}{{end}}</div>
-  </main>
-
-  <div class="inbox-wrap">{{template "inbox" .Inbox}}</div>
-
-  {{if .Ask}}<div class="ask-wrap">{{template "ask"}}</div>{{end}}
-
-  <aside class="queue-panel" aria-labelledby="queue-heading">
-    <div class="panel-head">
-      <h2 id="queue-heading">Queue</h2>
-      <div class="panel-actions">
-        {{if .PushKey}}<button id="push-toggle" class="btn ghost small" type="button" data-key="{{.PushKey}}" aria-pressed="false" hidden>Notify me</button>{{end}}
-        {{if .LoggedIn}}<form method="post" action="/logout"><button class="btn ghost small" type="submit">Sign out</button></form>{{end}}
+    <div id="results-wrap" class="results-wrap">
+      <div class="loading" role="status" aria-live="polite">
+        <p class="loading-text"><span class="spinner" aria-hidden="true"></span>Searching… this can take a few seconds</p>
+        <div class="grid" aria-hidden="true">
+          {{range $i := .Skeletons}}<div class="card skeleton"><div class="cover"></div><div class="card-body"><div class="line w80"></div><div class="line w50"></div></div></div>{{end}}
+        </div>
       </div>
+      <div id="results">{{if .Searched}}{{template "results" .Results}}{{else}}{{template "empty"}}{{end}}</div>
     </div>
-    {{if .PushKey}}<p id="push-hint" class="push-hint" role="status" hidden></p>{{end}}
-    {{template "queue" .Queue}}
-  </aside>
+  </section>
+
+  <div class="view view-inbox">{{template "inbox" .Inbox}}</div>
+
+  <div class="view view-queue">{{template "queue" .Queue}}</div>
+
+  {{if .Ask}}<div class="view view-ask">{{template "ask"}}</div>{{end}}
 </div>
-
-<nav class="tabs" aria-label="Sections">
-  <button type="button" class="tab" data-tab="search" aria-pressed="{{if eq .Tab "search"}}true{{else}}false{{end}}">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-    <span>Search</span>
-  </button>
-  {{if .Ask}}<button type="button" class="tab" data-tab="ask" aria-pressed="{{if eq .Tab "ask"}}true{{else}}false{{end}}">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/></svg>
-    <span>Ask</span>
-  </button>{{end}}
-  <button type="button" class="tab" data-tab="inbox" aria-pressed="{{if eq .Tab "inbox"}}true{{else}}false{{end}}">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13l2.5-8h11L20 13v6H4z M4 13h5l1 2h4l1-2h5" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/></svg>
-    <span>Inbox</span>{{template "inbox-count" (inboxBadges .Inbox.New false)}}
-  </button>
-  <button type="button" class="tab" data-tab="queue" aria-pressed="{{if eq .Tab "queue"}}true{{else}}false{{end}}">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
-    <span>Queue</span>{{template "count" .Queue}}
-  </button>
-</nav>
+<div class="account">
+  {{if .PushKey}}<button id="push-toggle" class="btn ghost small" type="button" data-key="{{.PushKey}}" aria-pressed="false" hidden>Notify me</button>
+  <p id="push-hint" class="push-hint" role="status" hidden></p>{{end}}
+  {{if .LoggedIn}}<form method="post" action="/logout"><button class="btn ghost small" type="submit">Sign out</button></form>{{end}}
+</div>
+</main>
 </body>
 </html>
 {{end}}
 
-{{define "count"}}<span id="queue-count" class="count"{{if not .Active}} hidden{{end}}>{{.Active}}</span>{{end}}
+{{define "count"}}<span id="queue-count" class="count"{{if .OOB}} hx-swap-oob="true"{{end}}{{if not .Active}} hidden{{end}}>{{len .Active}}</span>{{end}}
 
 {{define "empty"}}<div class="empty">
   <div class="empty-art">{{template "logo"}}</div>
