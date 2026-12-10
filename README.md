@@ -153,6 +153,13 @@ NAVIDROME_URL=http://navidrome:4533
 NAVIDROME_USER=crate
 NAVIDROME_PASSWORD=secret
 
+# Soulseek through slskd (optional; see "Soulseek (slskd)" below). The first
+# three must all be set, otherwise every album comes from Deezer.
+SLSKD_URL=http://slskd:5030
+SLSKD_API_KEY=a-key-from-slskd-web.authentication.api_keys
+SLSKD_DOWNLOADS_PATH=/data/slskd/downloads   # slskd's downloads dir, as Crate sees it
+SLSKD_TIMEOUT=20m                            # a transfer unfinished by then falls back to Deezer
+
 # ListenBrainz inbox (optional; see "Inbox" below). Empty user = off.
 LISTENBRAINZ_USER=your_listenbrainz_name
 LISTENBRAINZ_TOKEN=                  # secret; optional, the data read is public
@@ -163,6 +170,12 @@ LISTENBRAINZ_AUTO_PER_DAY=5          # fresh releases fetched without asking, pe
 QOBUZ_EMAIL=user@example.com
 QOBUZ_PASSWORD=md5_hash_or_token
 DEEZER_ARL=arl_token
+
+# Web Push (optional). All three must be set, otherwise push is off: no
+# notifications toggle in the UI, and one "[push] ... disabled" log line.
+VAPID_PUBLIC_KEY=                    # base64url, 65-byte uncompressed P-256 point
+VAPID_PRIVATE_KEY=                   # base64url, 32-byte raw P-256 scalar (a secret)
+VAPID_SUBJECT=mailto:you@example.com # or an https: URL; push services may use it to reach you
 
 # Optional (defaults shown)
 STAGING_PATH=/data/staging
@@ -183,13 +196,58 @@ installs it as a standalone app.
 With `CRATE_TOKEN` set, `/login` asks for the token once and sets an HttpOnly,
 Secure, SameSite=Lax cookie for 180 days. The cookie holds an expiry and an
 HMAC keyed by the token, never the token itself, so changing the token signs
-everyone out. The cookie only opens the UI, not `/api/*`. Form posts from
+everyone out. The cookie only opens the UI, not `/api/*` (except the push
+subscription routes, below). Form posts from
 another site are refused (Go's `http.CrossOriginProtection`: `Sec-Fetch-Site`
 or `Origin` must be same-origin). Because the cookie is `Secure`, sign-in
 needs https (or `localhost`).
 
 htmx 2.0.11 is vendored in `internal/web/static/` (0BSD); there is no
 JavaScript build.
+
+### Push notifications
+
+With the three `VAPID_*` variables set, the queue panel gets a **Notify me**
+toggle. It registers a service worker (`/sw.js`, root scope), asks for
+permission, subscribes with the VAPID public key and posts the subscription
+to `POST /api/push/subscribe` (`DELETE /api/push/subscribe` or
+`POST /api/push/unsubscribe` with `{"endpoint"}` undoes it). These two routes
+take the web session cookie as well as the bearer token, and refuse
+cross-site posts. Subscriptions live in SQLite (`push_subscriptions`); one
+the push service answers 404 or 410 for is deleted.
+
+Crate then sends:
+
+- **album imported**: "Artist – Title", "in your library", with the cover;
+- **job failed**: "Failed: Artist – Title" and the reason, truncated;
+- **source down**: "Deezer is not working" and the health check's message
+  (see [Source health](#source-health)), once per outage until the source is
+  ok again.
+
+Tapping a notification opens Crate. Messages are encrypted per RFC 8291
+(aes128gcm) and signed with a VAPID JWT per RFC 8292, with the standard
+library only; they are kept by the push service for a day (`TTL: 86400`).
+
+Generate a key pair once and keep it (a new pair invalidates every existing
+subscription; the private key is a secret):
+
+```bash
+go run ./cmd/bot -gen-vapid
+# or, from the image, without credentials or rip:
+docker run --rm --entrypoint /app/tlmsc-bot ghcr.io/cargaona/tlmsc:latest -gen-vapid
+```
+
+It prints `VAPID_PUBLIC_KEY=...` and `VAPID_PRIVATE_KEY=...`. Keys from other
+web-push tools (`npx web-push generate-vapid-keys`) are the same format.
+
+**iPhone:** Web Push needs iOS 16.4 or later and only works in the
+home-screen app: open https://crate.charlei.lat in Safari, Share → Add to
+Home Screen, then open Crate from the icon and tap **Notify me** there. In
+Safari itself the toggle is replaced by a hint saying so. iOS shows the app
+icon on notifications; the cover may not appear. Push needs the page served
+over https. Crate must reach the push service outbound
+(`web.push.apple.com` for an iPhone); the phone gets the message from Apple,
+so it arrives even when WireGuard is off (opening Crate still needs it).
 
 ## API
 
@@ -204,7 +262,7 @@ touches neither rip nor Navidrome, so it is safe as a liveness probe.
 | `POST` | `/api/requests` | `{"source":"deezer","album_id":"302127"}` | `202` with the job; a repeat request for an unfinished album returns the existing job |
 | `GET`  | `/api/jobs` | `?limit=50` (optional, max 500) | `{"jobs":[...]}`, newest first |
 | `POST` | `/api/jobs/{id}/cancel` | | `200` with the canceled job; `409` if it already started; `404` if unknown |
-| `POST` | `/api/jobs/{id}/retry-import` | | `202` with the job, now `importing`; `409` with the reason if it is not a failed import or its files left staging; `404` if unknown |
+| `POST` | `/api/jobs/{id}/retry-import` | | `202` with the job, now `importing`; `409` with the reason if it is not a failed job, or its folder or audio cannot be found in staging; `404` if unknown |
 | `GET`  | `/api/library/has` | `?artist=...&album=...` | `{"in_library":true}` |
 | `GET`  | `/api/inbox` | `?state=new` (default; also `accepted`, `dismissed`, `auto`, `all`) | `{"items":[...],"new":3}`, newest first |
 | `POST` | `/api/inbox/{id}/accept` | | `202` with `{"item","job"}`; `409` with the reason if it is not new or has no Deezer match; `404` if unknown |
@@ -216,14 +274,18 @@ A candidate: `source`, `album_id`, `artist`, `title`, `year`, `track_count`,
 sources that could not be searched, e.g. an expired Deezer ARL.
 
 A job: `id`, `source`, `album_id`, `artist`, `title`, `year`, `cover_url`,
-`status`, `percent`, `reason`, `created_at`, `updated_at`. Status moves
+`status`, `percent`, `reason`, `served_by`, `created_at`, `updated_at`.
+`served_by` (once the album has landed in staging) is where it actually
+came from: `slskd` or `deezer`; `source` stays the search source. Status moves
 `queued` → `downloading` → `importing` → `done`, or ends in `failed` (with a
 `reason`) or `canceled`. Only queued jobs can be canceled. A job whose
 album downloaded but failed to import keeps its staging folder, and
-`retry-import` (the web UI's "Retry import" button) runs beets on it again.
-A rip run that leaves no audio files (only `cover.jpg`, as with a free
-Deezer account asked for lossless) fails as a download, quoting rip's
-warnings, and never reaches beets. Import failures say why: beets' own
+`retry-import` (the web UI's "Retry import" button, shown on every failed
+job) runs beets on it again; a failed job with no folder recorded gets it
+looked up again (named for the album, or modified since the job was
+created). Once rip has exited, a run that leaves no audio files (say, only
+`cover.jpg`) fails as a download after a few more looks over ~10 s, quoting
+rip's warnings, and never reaches beets. Import failures say why: beets' own
 output tail, plus a plain reason for a duplicate or an incremental skip. Jobs found
 `downloading` or `importing` at startup were interrupted and are queued again.
 
@@ -246,11 +308,13 @@ MCP `source_status` with `refresh`), and keeps the last result of each:
   FLAC (streamrip's default quality 2) is **degraded** ("Deezer account is
   Deezer Free: no lossless"). Deezer does not expose the ARL's expiry, so the
   details say "expiry unknown". The ARL is never logged or returned.
-- **Soulseek** (when `SLSKD_URL` and `SLSKD_API_KEY` are set): slskd's
+- **Soulseek** (when slskd is a download source: `SLSKD_URL`,
+  `SLSKD_API_KEY` and `SLSKD_DOWNLOADS_PATH` set): slskd's
   `GET /api/v0/server` must say connected and logged in.
 - **Navidrome** (when configured): one `ping`; a rejected login is down.
 
-Anything down or degraded shows as a banner at the top of the web UI. When
+Anything down or degraded shows as a banner at the top of the web UI, and
+the change is pushed (Web Push, once per outage). When
 Deezer is down and Soulseek is not configured or down too, a new job fails at
 once with that message instead of running rip.
 
@@ -265,6 +329,35 @@ checks and rescans off for 10 minutes, with one `[navidrome]` log line,
 instead of tripping Navidrome's login limiter with every search result. If Navidrome refuses `startScan` (it may, for a non-admin user),
 the error is logged with `[navidrome]` and the job still succeeds; Navidrome's
 file watcher normally picks the files up anyway.
+
+## Soulseek (slskd)
+
+With `SLSKD_URL`, `SLSKD_API_KEY` and `SLSKD_DOWNLOADS_PATH` set, a Deezer
+album is first looked for on Soulseek through an [slskd](https://github.com/slskd/slskd)
+server; search stays on Deezer, which supplies the artist, title and track
+count. If any of the three is unset the log says `[slskd] ... disabled` once
+and everything comes from Deezer as before.
+
+For each job Crate searches slskd for "artist title" (`POST /api/v0/searches`,
+polled up to 15 s), groups the response files by user and folder, and keeps
+the folders whose audio file count equals Deezer's track count exactly. FLAC
+ranks above MP3 at 320 kbps or more, which ranks above everything else;
+a folder with any MP3 under 192 kbps is dropped. Ties go to a free upload
+slot, then upload speed, then the shorter queue. The best folder's audio
+files are enqueued (`POST /api/v0/transfers/downloads/{username}`, the next
+folder if that user refuses) and polled. When every file has succeeded,
+they are moved from `SLSKD_DOWNLOADS_PATH/<remote folder name>` (slskd's
+default `transfers.download.destination.subdirectory: ${SOURCE_DIRECTORY}`)
+into `STAGING_PATH/Artist - Title (Year) [slskd]` and imported by beets like
+any other job. No acceptable folder, a refused enqueue, a failed file, or a
+transfer unfinished after `SLSKD_TIMEOUT` (default `20m`; unfinished
+transfers are canceled) sends the job to rip and Deezer instead. The job's
+`served_by`, and the web queue's "via Soulseek" / "via Deezer", say which one
+served it.
+
+slskd and Crate must share the downloads directory (one volume mounted in
+both, `SLSKD_DOWNLOADS_PATH` being its path in Crate), and Crate must be able
+to move files out of it. The API key needs the readwrite role.
 
 ## Inbox
 
@@ -331,7 +424,7 @@ behind the same `CRATE_TOKEN` bearer auth as `/api/*`.
 | `request_download` | `source`, `album_id` | the job |
 | `list_jobs` | | the 20 most recent jobs: `job_id`, `status`, `percent`, `reason`, ... |
 | `cancel_job` | `job_id` | the canceled job; an error if it does not exist or already started |
-| `retry_import` | `job_id` | the job, now importing; an error if it is not a failed import or its files left staging |
+| `retry_import` | `job_id` | the job, now importing; an error if it is not a failed job or its files left staging |
 | `library_has` | `artist`, `album` | `{"in_library": true}` |
 | `inbox_list` | `state` (optional, default `new`) | `items` (`inbox_id`, `origin`, `artist`, `title`, `release_date`, `deezer_id`, `state`, `job_id`, ...) |
 | `inbox_accept` | `inbox_id` | the item, now `accepted`, and its job; an error if it is not new or has no Deezer match |

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 func TestSources(t *testing.T) {
@@ -39,6 +40,16 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	}
 }
 
+func TestSlskdTimeout(t *testing.T) {
+	cases := map[string]time.Duration{"": 20 * time.Minute, "5m": 5 * time.Minute, "90s": 90 * time.Second, "soon": 20 * time.Minute, "-1m": 20 * time.Minute}
+	for raw, want := range cases {
+		t.Setenv("SLSKD_TIMEOUT", raw)
+		if got := LoadFromEnv().SlskdTimeout; got != want {
+			t.Errorf("SLSKD_TIMEOUT=%q: got %s, want %s", raw, got, want)
+		}
+	}
+}
+
 func TestListenBrainzConfig(t *testing.T) {
 	for _, k := range []string{"LISTENBRAINZ_USER", "LISTENBRAINZ_TOKEN", "LISTENBRAINZ_FOLLOW", "LISTENBRAINZ_AUTO_PER_DAY"} {
 		t.Setenv(k, "")
@@ -62,6 +73,24 @@ func TestListenBrainzConfig(t *testing.T) {
 		t.Setenv("LISTENBRAINZ_AUTO_PER_DAY", raw)
 		if got := LoadFromEnv().ListenBrainzAutoPerDay; got != want {
 			t.Errorf("LISTENBRAINZ_AUTO_PER_DAY=%q gives %d, want %d", raw, got, want)
+		}
+	}
+}
+
+func TestQobuzConfigured(t *testing.T) {
+	for _, c := range []struct {
+		email, password string
+		want            bool
+	}{
+		{"", "", false},
+		{"a@b.c", "", false},
+		{"", "secret", false},
+		{"a@b.c", "secret", true},
+	} {
+		t.Setenv("QOBUZ_EMAIL", c.email)
+		t.Setenv("QOBUZ_PASSWORD", c.password)
+		if got := LoadFromEnv().QobuzConfigured; got != c.want {
+			t.Errorf("email %q password %q: QobuzConfigured = %v, want %v", c.email, c.password, got, c.want)
 		}
 	}
 }

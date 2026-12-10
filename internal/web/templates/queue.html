@@ -9,7 +9,7 @@
   {{if .CoverURL}}<img class="thumb" src="{{.CoverURL}}" alt="" loading="lazy" decoding="async">{{else}}<div class="thumb thumb-blank">{{template "logo"}}</div>{{end}}
   <div class="job-body">
     <p class="job-title" title="{{.Title}}">{{if .Title}}{{.Title}}{{else}}Album {{.AlbumID}}{{end}}</p>
-    <p class="job-artist">{{.Artist}}</p>
+    <p class="job-artist">{{.Artist}}{{with .ServedBy}} · <span class="job-source">via {{sourceName .}}</span>{{end}}</p>
     {{if eq .Status "downloading"}}
     <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.Percent}}"><span style="width: {{.Percent}}%"></span></div>
     <p class="job-status">Downloading · {{.Percent}}%</p>
@@ -27,5 +27,5 @@
     {{end}}
   </div>
   {{if eq .Status "queued"}}<button type="button" class="btn ghost small" hx-post="/jobs/{{.ID}}/cancel" hx-target="#queue" hx-swap="outerHTML" aria-label="Cancel {{.Title}}">Cancel</button>{{end}}
-  {{if and (eq .Status "failed") (eq .Percent 100)}}<button type="button" class="btn ghost small" hx-post="/jobs/{{.ID}}/retry-import" hx-target="#queue" hx-swap="outerHTML" aria-label="Retry import of {{.Title}}">Retry import</button>{{end}}
+  {{if eq .Status "failed"}}<button type="button" class="btn ghost small" hx-post="/jobs/{{.ID}}/retry-import" hx-target="#queue" hx-swap="outerHTML" aria-label="Retry import of {{.Title}}">Retry import</button>{{end}}
 </li>{{end}}

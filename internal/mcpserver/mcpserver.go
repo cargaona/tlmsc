@@ -25,7 +25,7 @@ const maxJobs = 20
 const instructions = "Crate downloads albums into a music library. " +
 	"Use search_release to find an album, then request_download with its source and album_id. " +
 	"Follow progress with list_jobs; cancel_job only works while a job is still queued. " +
-	"If a job failed after downloading, retry_import runs the import again. " +
+	"If a job failed and its album is in staging, retry_import runs the import again. " +
 	"library_has checks whether the library already holds an album. " +
 	"inbox_list shows albums suggested by ListenBrainz; inbox_accept downloads one, inbox_dismiss hides it. " +
 	"If downloads fail, source_status says whether the Deezer login, Soulseek or Navidrome is down."
@@ -53,6 +53,7 @@ type Job struct {
 	Status    string `json:"status" jsonschema:"queued, downloading, importing, done, failed or canceled"`
 	Percent   int    `json:"percent" jsonschema:"download progress, 0 to 100"`
 	Reason    string `json:"reason,omitempty" jsonschema:"why the job failed, or a note on how it ended"`
+	ServedBy  string `json:"served_by,omitempty" jsonschema:"where the album actually came from once downloaded: slskd (Soulseek) or deezer"`
 	UpdatedAt string `json:"updated_at"`
 }
 
@@ -175,6 +176,7 @@ func toJob(j *store.Job) Job {
 		Status:    j.Status,
 		Percent:   j.Percent,
 		Reason:    j.Reason,
+		ServedBy:  j.ServedBy,
 		UpdatedAt: j.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 }

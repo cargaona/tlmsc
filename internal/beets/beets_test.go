@@ -181,3 +181,44 @@ func TestAlbumDir(t *testing.T) {
 		t.Errorf("missing staging, got %q", got)
 	}
 }
+
+// streamrip's folder names carry "[FLAC] [16B-44.1kHz]", which filepath.Glob
+// reads as character classes: audio under them must still be found,
+// including in "Disc N" folders.
+func TestHasMusicFiles(t *testing.T) {
+	root := t.TempDir()
+	const rated = "Rihanna - Rated R (Deluxe Edition) (2009) [FLAC] [16B-44.1kHz]"
+	cases := []struct {
+		name  string
+		files []string
+		want  bool
+	}{
+		{"top level", []string{"cover.jpg", "01. Rihanna - Mad House.flac"}, true},
+		{"disc folders", []string{"cover.jpg", "Disc 1/01. Rihanna - Mad House.flac", "Disc 2/01. Rihanna - Hard.flac"}, true},
+		{"upper-case extension", []string{"Disc 1/01. X.FLAC"}, true},
+		{"three folders down", []string{"a/b/c/01. X.mp3"}, true},
+		{"too deep", []string{"a/b/c/d/01. X.mp3"}, false},
+		{"cover only", []string{"cover.jpg", "Disc 1/cover.jpg"}, false},
+		{"empty", nil, false},
+	}
+	for i, c := range cases {
+		dir := mkAlbum(t, filepath.Join(root, string(rune('a'+i))), rated, c.files...)
+		if got := HasMusicFiles(dir); got != c.want {
+			t.Errorf("%s: HasMusicFiles = %v, want %v", c.name, got, c.want)
+		}
+	}
+	if HasMusicFiles(filepath.Join(root, "missing")) {
+		t.Error("a missing folder has music")
+	}
+}
+
+// CleanupDir must never remove a bracketed folder that still has music.
+func TestCleanupDirKeepsMusic(t *testing.T) {
+	dir := mkAlbum(t, t.TempDir(), "A - B (2020) [FLAC] [16B-44.1kHz]", "Disc 1/01. A - x.flac")
+	if CleanupDir(dir) {
+		t.Fatal("CleanupDir removed a folder with music")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Disc 1", "01. A - x.flac")); err != nil {
+		t.Fatalf("music gone: %v", err)
+	}
+}

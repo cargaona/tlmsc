@@ -16,6 +16,7 @@ import (
 	"tlmsc/internal/cover"
 	"tlmsc/internal/download"
 	"tlmsc/internal/health"
+	"tlmsc/internal/slskd"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 )
@@ -27,7 +28,16 @@ const maxResults = 50
 const lookupWorkers = 8
 
 // noAudioReason is why a download that left no music files failed.
-const noAudioReason = "rip produced no audio files: the Deezer account may not allow this quality (free account?)"
+const noAudioReason = "rip produced no audio files"
+
+// audioChecks and audioCheckDelay bound how long a finished download's
+// folder is looked for and checked for audio (5 checks over ~10 s), in case
+// the disk is slow to show what rip wrote. Variables so tests can shorten
+// them.
+var (
+	audioChecks     = 5
+	audioCheckDelay = 2500 * time.Millisecond
+)
 
 // importFailedPrefix starts the reason of a job whose album downloaded but
 // did not make it into the library.
@@ -85,6 +95,10 @@ type Deps struct {
 	HasAlbum func(artist, album string) (bool, error)
 	// Rescan asks the library server to pick up new files.
 	Rescan func() error
+	// Soulseek, when set, is tried before Download for Deezer albums: it
+	// fetches the album into a staging folder and returns that folder. Its
+	// errors are only logged; the job then falls back to Download.
+	Soulseek func(album slskd.Album, progress func(percent int)) (string, error)
 	// Health is the source-health checker; nil means no checks, and no job
 	// fails fast.
 	Health *health.Checker
@@ -103,6 +117,9 @@ type Service struct {
 	// importMu keeps a retried import from running beets alongside the
 	// worker's.
 	importMu sync.Mutex
+
+	// alerts sends push notifications; see notify.go.
+	alerts alerts
 
 	mu        sync.Mutex
 	seen      map[string]Candidate
@@ -434,6 +451,12 @@ func (s *Service) process(job *store.Job) {
 	fmt.Printf("[crate] Job %d: downloading %s %s\n", job.ID, job.Source, job.AlbumID)
 	s.setStatus(job, store.StatusDownloading, 0, "")
 
+	if folder := s.soulseek(job); folder != "" {
+		s.setFolder(job, folder)
+		s.importJob(job)
+		return
+	}
+
 	dj := &streamrip.DownloadJob{
 		ID: strconv.FormatInt(job.ID, 10),
 		Album: streamrip.Album{
@@ -453,11 +476,11 @@ func (s *Service) process(job *store.Job) {
 		return
 	}
 
-	// rip exits 0 even when every track was refused (a free Deezer account
-	// asked for lossless gets nothing), leaving a folder with only the
-	// cover. That is a failed download: beets has nothing to do.
-	folder := s.deps.Folder(job.Artist, job.Title, since)
-	if folder == "" || !s.deps.HasAudio(folder) {
+	// rip has exited by now. It exits 0 even when every track was refused,
+	// leaving a folder with only the cover. That is a failed download:
+	// beets has nothing to do.
+	folder := s.findAudio(job, since)
+	if folder == "" {
 		reason := noAudioReason
 		if dj.Output != "" {
 			reason += ". rip said: " + dj.Output
@@ -466,12 +489,89 @@ func (s *Service) process(job *store.Job) {
 		s.setStatus(job, store.StatusFailed, job.Percent, reason)
 		return
 	}
+	s.setFolder(job, folder)
+	s.importJob(job)
+}
+
+// setFolder records the staging folder a job's album landed in, and with
+// it the source that served it.
+func (s *Service) setFolder(job *store.Job, folder string) {
 	job.Folder = folder
+	job.ServedBy = store.ServedBy(job.Source, folder)
 	if err := s.store.SetFolder(job.ID, folder); err != nil {
 		fmt.Printf("[crate] %v\n", err)
 	}
+}
 
-	s.importJob(job)
+// soulseek tries to get a Deezer job's album from Soulseek and returns its
+// staging folder, or "" if the job should go to rip instead: slskd is off,
+// the track count is unknown, or slskd found, fetched or landed nothing.
+func (s *Service) soulseek(job *store.Job) string {
+	if s.deps.Soulseek == nil || job.Source != "deezer" {
+		return ""
+	}
+	// A job requeued after slskd had landed it: the files are in staging.
+	if store.ServedBy(job.Source, job.Folder) == "slskd" && s.deps.HasAudio(job.Folder) {
+		fmt.Printf("[slskd] Job %d: reusing %s\n", job.ID, job.Folder)
+		return job.Folder
+	}
+
+	tracks := s.trackCount(job)
+	if tracks <= 0 {
+		fmt.Printf("[slskd] Job %d: track count unknown, using deezer\n", job.ID)
+		return ""
+	}
+	album := slskd.Album{Artist: job.Artist, Title: job.Title, Year: job.Year, Tracks: tracks}
+	lastPercent := 0
+	folder, err := s.deps.Soulseek(album, func(pct int) {
+		pct = min(max(pct, 0), 99)
+		if pct == lastPercent {
+			return
+		}
+		lastPercent = pct
+		s.setStatus(job, store.StatusDownloading, pct, "")
+	})
+	if err == nil && (folder == "" || !s.deps.HasAudio(folder)) {
+		err = fmt.Errorf("no audio files in %q", folder)
+	}
+	if err != nil {
+		fmt.Printf("[slskd] Job %d: %v; falling back to deezer\n", job.ID, err)
+		if lastPercent != 0 {
+			s.setStatus(job, store.StatusDownloading, 0, "")
+		}
+		return ""
+	}
+	fmt.Printf("[slskd] Job %d: served by slskd\n", job.ID)
+	return folder
+}
+
+// trackCount is how many tracks a job's album has, from the search that
+// found it or else from Deezer; 0 if unknown.
+func (s *Service) trackCount(job *store.Job) int {
+	s.mu.Lock()
+	c, ok := s.seen[seenKey(job.Source, job.AlbumID)]
+	s.mu.Unlock()
+	if ok && c.TrackCount > 0 {
+		return c.TrackCount
+	}
+	return s.deps.Lookup(job.AlbumID, job.Source, job.Artist, job.Title).TrackCount
+}
+
+// findAudio returns the staging folder of a job whose download finished,
+// or "" if no folder with audio shows up after audioChecks looks.
+func (s *Service) findAudio(job *store.Job, since time.Time) string {
+	for i := 0; i < audioChecks; i++ {
+		if i > 0 {
+			time.Sleep(audioCheckDelay)
+		}
+		if folder := s.deps.Folder(job.Artist, job.Title, since); folder != "" && s.deps.HasAudio(folder) {
+			return folder
+		}
+		if s.debug {
+			fmt.Printf("[crate] Job %d: no audio in staging yet (check %d of %d)\n", job.ID, i+1, audioChecks)
+		}
+	}
+	return ""
 }
 
 // download runs one rip download for a job, reporting its progress.
@@ -514,7 +614,9 @@ func (s *Service) importJob(job *store.Job) {
 }
 
 // RetryImport runs the import again for a failed job whose album is still
-// in staging. It returns the job as it now stands: nil if there is no such
+// in staging, whether the download or the import was what failed: a job
+// with no stored folder (its audio check failed) gets its folder looked up
+// again and saved. It returns the job as it now stands: nil if there is no such
 // job, importing if the retry started (it runs in the background), and
 // otherwise unchanged, or failed with a reason saying why it cannot be
 // retried.
@@ -537,6 +639,11 @@ func (s *Service) RetryImport(id int64) (*store.Job, error) {
 	if folder == "" || !dirExists(folder) {
 		s.setStatus(job, store.StatusFailed, job.Percent,
 			"Can't retry the import: the downloaded files are no longer in staging. Request the album again.")
+		return job, nil
+	}
+	if !s.deps.HasAudio(folder) {
+		s.setStatus(job, store.StatusFailed, job.Percent,
+			"Can't retry the import: the album folder in staging has no audio files. Request the album again.")
 		return job, nil
 	}
 

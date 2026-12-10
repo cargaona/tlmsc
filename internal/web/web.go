@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"tlmsc/internal/crate"
+	"tlmsc/internal/push"
 	"tlmsc/internal/store"
 )
 
@@ -51,6 +52,8 @@ type Server struct {
 	tmpl  *template.Template
 	// now is the clock, swappable in tests.
 	now func() time.Time
+	// push is nil when Web Push is not configured.
+	push *push.Service
 }
 
 // NewServer builds the UI. An empty token leaves it open, like the API.
@@ -100,6 +103,7 @@ func (s *Server) Handler(next http.Handler) http.Handler {
 	mux.Handle("GET /inbox", protect(s.requireSession(s.handleInbox)))
 	mux.Handle("POST /inbox/{id}/accept", protect(s.requireSession(s.handleInboxAccept)))
 	mux.Handle("POST /inbox/{id}/dismiss", protect(s.requireSession(s.handleInboxDismiss)))
+	s.pushRoutes(mux, protect)
 	mux.Handle("GET /login", protect(s.handleLoginPage))
 	mux.Handle("POST /login", protect(s.handleLogin))
 	mux.Handle("POST /logout", protect(s.handleLogout))
@@ -162,6 +166,8 @@ type pageData struct {
 	Results  resultsData
 	Queue    queueData
 	LoggedIn bool
+	// PushKey is the VAPID public key; empty hides the notifications toggle.
+	PushKey string
 	// Skeletons is how many placeholder cards the loading state shows.
 	Skeletons []int
 	// Tab is the section shown first on a phone: search, queue or inbox.
@@ -223,7 +229,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, query string) {
 	data := pageData{Query: query, Queue: s.queue(), LoggedIn: s.token != "", Skeletons: make([]int, 6),
-		Tab: "search", Inbox: s.inbox()}
+		Tab: "search", Inbox: s.inbox(), PushKey: s.pushKey()}
 	if query != "" {
 		data.Searched = true
 		data.Results = s.search(query)
@@ -444,6 +450,8 @@ func sourceName(source string) string {
 		return "Tidal"
 	case "soundcloud":
 		return "SoundCloud"
+	case "slskd":
+		return "Soulseek"
 	}
 	return source
 }

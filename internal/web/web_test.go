@@ -229,8 +229,10 @@ func TestQueueRendersEachStatus(t *testing.T) {
 	if n := strings.Count(body, "/cancel"); n != 1 {
 		t.Errorf("%d Cancel buttons, want 1 (queued only)", n)
 	}
-	if strings.Contains(body, "Retry import") {
-		t.Error("a failed download offers Retry import")
+	// Any failed job offers Retry import: a failed download may have left
+	// its files in staging (TLM-23).
+	if n := strings.Count(body, "/retry-import"); n != 1 {
+		t.Errorf("%d Retry import buttons, want 1 (the failed job)", n)
 	}
 
 	// Cancel answers with the refreshed queue.

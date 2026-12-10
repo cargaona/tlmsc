@@ -127,3 +127,22 @@ func TestProblemLines(t *testing.T) {
 		t.Errorf("ProblemLines(clean run) = %q", got)
 	}
 }
+
+// urllib3's pool warning shows up on every healthy Deezer download, wrapped
+// by rich; it must not pass for the reason a download failed.
+func TestNoiseIsDropped(t *testing.T) {
+	out := "[21:50:01] WARNING  Connection pool is full, discarding            connectionpool.py:333\n" +
+		"                    connection: e-cdns-proxy-1.dzcdn.net.\n" +
+		"                    Connection pool size: 10\n" +
+		"[21:50:02] WARNING  Connection pool is full, discarding connection: e-cdns-proxy-1.dzcdn.net. Connection pool size: 10\n"
+	if got := ProblemLines(out); got != "" {
+		t.Errorf("ProblemLines = %q, want nothing", got)
+	}
+	if got := outputTail(out); got != "" {
+		t.Errorf("outputTail = %q, want nothing", got)
+	}
+	real := out + "[21:50:03] ERROR    Track 4 not available for stream on deezer\n"
+	if got := ProblemLines(real); !strings.Contains(got, "Track 4 not available") || strings.Contains(got, "pool") {
+		t.Errorf("ProblemLines = %q", got)
+	}
+}

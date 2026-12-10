@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -35,7 +36,10 @@ type Job struct {
 	Reason   string `json:"reason"`
 	// Folder is the staging folder rip downloaded the album into, kept so a
 	// failed import can be retried. Internal: not part of the API.
-	Folder    string    `json:"-"`
+	Folder string `json:"-"`
+	// ServedBy is where the album actually came from, read off Folder (see
+	// ServedBy); empty until the download has landed.
+	ServedBy  string    `json:"served_by,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -43,6 +47,24 @@ type Job struct {
 // Active reports whether the job is still waiting or being worked on.
 func (j *Job) Active() bool {
 	return j.Status == StatusQueued || j.Status == StatusDownloading || j.Status == StatusImporting
+}
+
+// slskdFolderTag ends the staging folder of an album Soulseek served; it
+// matches slskd.FolderTag.
+const slskdFolderTag = "[slskd]"
+
+// ServedBy is the source that served a job, from its staging folder:
+// "slskd" for a folder slskd filled, else the job's source, and "" while
+// there is no folder yet. Deriving it from the folder keeps it out of the
+// schema.
+func ServedBy(source, folder string) string {
+	switch {
+	case folder == "":
+		return ""
+	case strings.HasSuffix(filepath.Base(folder), slskdFolderTag):
+		return "slskd"
+	}
+	return source
 }
 
 // migrations are applied in order; the index+1 of each is its schema version.
@@ -83,6 +105,8 @@ var migrations = []string{
 		UNIQUE (norm_artist, norm_title)
 	);
 	CREATE INDEX inbox_state ON inbox(state, id);`,
+	// 4: Web Push subscriptions (TLM-20).
+	pushSubscriptionsMigration,
 }
 
 // Store keeps jobs in a SQLite file.
@@ -121,38 +145,93 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// migrate applies every migration not yet recorded in schema_version,
+// which holds one row per applied version. An empty migration is a reserved
+// number whose branch has not landed: it is skipped and left unrecorded, so
+// a later migration can be applied before it and it still runs when it
+// arrives.
 func (s *Store) migrate() error {
 	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)`); err != nil {
 		return fmt.Errorf("failed to create schema_version: %w", err)
 	}
 
-	var version int
-	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&version); err != nil {
-		return fmt.Errorf("failed to read schema version: %w", err)
+	applied, err := s.appliedVersions()
+	if err != nil {
+		return err
 	}
 
-	for i := version; i < len(migrations); i++ {
+	for i, m := range migrations {
+		version := i + 1
+		if m == "" || applied[version] {
+			continue
+		}
 		tx, err := s.db.Begin()
 		if err != nil {
-			return fmt.Errorf("failed to begin migration %d: %w", i+1, err)
+			return fmt.Errorf("failed to begin migration %d: %w", version, err)
 		}
-		if _, err := tx.Exec(migrations[i]); err != nil {
+		if _, err := tx.Exec(m); err != nil {
 			tx.Rollback()
-			return fmt.Errorf("migration %d failed: %w", i+1, err)
+			return fmt.Errorf("migration %d failed: %w", version, err)
 		}
-		if _, err := tx.Exec(`DELETE FROM schema_version`); err != nil {
+		if _, err := tx.Exec(`INSERT INTO schema_version (version) VALUES (?)`, version); err != nil {
 			tx.Rollback()
-			return fmt.Errorf("failed to record schema version %d: %w", i+1, err)
-		}
-		if _, err := tx.Exec(`INSERT INTO schema_version (version) VALUES (?)`, i+1); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("failed to record schema version %d: %w", i+1, err)
+			return fmt.Errorf("failed to record schema version %d: %w", version, err)
 		}
 		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("failed to commit migration %d: %w", i+1, err)
+			return fmt.Errorf("failed to commit migration %d: %w", version, err)
 		}
 	}
 	return nil
+}
+
+// appliedVersions reads the set of applied migrations. schema_version used
+// to hold a single row, the highest version, with every one below it
+// applied; such a table is rewritten to one row per version first.
+func (s *Store) appliedVersions() (map[int]bool, error) {
+	rows, err := s.db.Query(`SELECT version FROM schema_version`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read schema version: %w", err)
+	}
+	defer rows.Close()
+
+	applied := map[int]bool{}
+	for rows.Next() {
+		var v int
+		if err := rows.Scan(&v); err != nil {
+			return nil, fmt.Errorf("failed to read schema version: %w", err)
+		}
+		applied[v] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read schema version: %w", err)
+	}
+	rows.Close()
+
+	if len(applied) != 1 {
+		return applied, nil
+	}
+	var legacy int
+	for v := range applied {
+		legacy = v
+	}
+	if legacy <= 1 {
+		return applied, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin schema_version rewrite: %w", err)
+	}
+	for v := 1; v < legacy; v++ {
+		if _, err := tx.Exec(`INSERT INTO schema_version (version) VALUES (?)`, v); err != nil {
+			tx.Rollback()
+			return nil, fmt.Errorf("failed to record schema version %d: %w", v, err)
+		}
+		applied[v] = true
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("failed to commit schema_version rewrite: %w", err)
+	}
+	return applied, nil
 }
 
 // Version returns the schema version the database is at.
@@ -182,6 +261,7 @@ func scanJob(scan func(dest ...any) error) (*Job, error) {
 		&j.Status, &j.Percent, &j.Reason, &j.Folder, &created, &updated); err != nil {
 		return nil, err
 	}
+	j.ServedBy = ServedBy(j.Source, j.Folder)
 	j.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
 	j.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
 	return &j, nil
