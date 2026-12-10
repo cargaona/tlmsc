@@ -157,6 +157,12 @@ QOBUZ_EMAIL=user@example.com
 QOBUZ_PASSWORD=md5_hash_or_token
 DEEZER_ARL=arl_token
 
+# Web Push (optional). All three must be set, otherwise push is off: no
+# notifications toggle in the UI, and one "[push] ... disabled" log line.
+VAPID_PUBLIC_KEY=                    # base64url, 65-byte uncompressed P-256 point
+VAPID_PRIVATE_KEY=                   # base64url, 32-byte raw P-256 scalar (a secret)
+VAPID_SUBJECT=mailto:you@example.com # or an https: URL; push services may use it to reach you
+
 # Optional (defaults shown)
 STAGING_PATH=/data/staging
 BEETSDIR=/home/char/.config/beets
@@ -176,13 +182,57 @@ installs it as a standalone app.
 With `CRATE_TOKEN` set, `/login` asks for the token once and sets an HttpOnly,
 Secure, SameSite=Lax cookie for 180 days. The cookie holds an expiry and an
 HMAC keyed by the token, never the token itself, so changing the token signs
-everyone out. The cookie only opens the UI, not `/api/*`. Form posts from
+everyone out. The cookie only opens the UI, not `/api/*` (except the push
+subscription routes, below). Form posts from
 another site are refused (Go's `http.CrossOriginProtection`: `Sec-Fetch-Site`
 or `Origin` must be same-origin). Because the cookie is `Secure`, sign-in
 needs https (or `localhost`).
 
 htmx 2.0.11 is vendored in `internal/web/static/` (0BSD); there is no
 JavaScript build.
+
+### Push notifications
+
+With the three `VAPID_*` variables set, the queue panel gets a **Notify me**
+toggle. It registers a service worker (`/sw.js`, root scope), asks for
+permission, subscribes with the VAPID public key and posts the subscription
+to `POST /api/push/subscribe` (`DELETE /api/push/subscribe` or
+`POST /api/push/unsubscribe` with `{"endpoint"}` undoes it). These two routes
+take the web session cookie as well as the bearer token, and refuse
+cross-site posts. Subscriptions live in SQLite (`push_subscriptions`); one
+the push service answers 404 or 410 for is deleted.
+
+Crate then sends:
+
+- **album imported**: "Artist – Title", "in your library", with the cover;
+- **job failed**: "Failed: Artist – Title" and the reason, truncated;
+- **source down**: `crate.Service.NotifySourceDown(source, reason)`, once per
+  outage until `NotifySourceUp(source)`, for a source-health check to call.
+
+Tapping a notification opens Crate. Messages are encrypted per RFC 8291
+(aes128gcm) and signed with a VAPID JWT per RFC 8292, with the standard
+library only; they are kept by the push service for a day (`TTL: 86400`).
+
+Generate a key pair once and keep it (a new pair invalidates every existing
+subscription; the private key is a secret):
+
+```bash
+go run ./cmd/bot -gen-vapid
+# or, from the image, without credentials or rip:
+docker run --rm --entrypoint /app/tlmsc-bot ghcr.io/cargaona/tlmsc:latest -gen-vapid
+```
+
+It prints `VAPID_PUBLIC_KEY=...` and `VAPID_PRIVATE_KEY=...`. Keys from other
+web-push tools (`npx web-push generate-vapid-keys`) are the same format.
+
+**iPhone:** Web Push needs iOS 16.4 or later and only works in the
+home-screen app: open https://crate.charlei.lat in Safari, Share → Add to
+Home Screen, then open Crate from the icon and tap **Notify me** there. In
+Safari itself the toggle is replaced by a hint saying so. iOS shows the app
+icon on notifications; the cover may not appear. Push needs the page served
+over https. Crate must reach the push service outbound
+(`web.push.apple.com` for an iPhone); the phone gets the message from Apple,
+so it arrives even when WireGuard is off (opening Crate still needs it).
 
 ## API
 
