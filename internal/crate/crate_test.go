@@ -10,6 +10,7 @@ import (
 
 	"tlmsc/internal/cover"
 	"tlmsc/internal/download"
+	"tlmsc/internal/match"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 )
@@ -69,26 +70,30 @@ func TestSearchEnrichesCandidates(t *testing.T) {
 			if source == "qobuz" {
 				return nil, errors.New("AuthenticationError: bad login")
 			}
-			return []streamrip.Album{{ID: "1", Artist: "Fleetwood Mac", Title: "Rumours"}, {ID: "2", Artist: "X", Title: "Y"}}, nil
+			return []streamrip.Album{{ID: "1", Artist: "Fleetwood Mac", Title: "Rumours"}, {ID: "2", Artist: "X", Title: "Y"},
+				{ID: "3", Artist: "Fleetwood Mac", Title: "Rumours (Super Deluxe)"}}, nil
 		},
 		Lookup: func(id, source, artist, title string) cover.Info {
 			return cover.Info{CoverURL: "http://cover/" + id, Year: 1977, TrackCount: 11}
 		},
-		HasAlbum: func(artist, album string) (bool, error) {
-			return album == "Rumours", nil
+		MatchAlbum: func(artist, album string) (match.Kind, error) {
+			return match.Titles(album, "Rumours"), nil
 		},
 	})
 
 	res := s.Search("rumours")
-	if len(res.Candidates) != 2 {
+	if len(res.Candidates) != 3 {
 		t.Fatalf("got %d candidates", len(res.Candidates))
 	}
 	c := res.Candidates[0]
-	if c.Source != "deezer" || c.CoverURL != "http://cover/1" || c.Year != 1977 || c.TrackCount != 11 || !c.InLibrary {
+	if c.Source != "deezer" || c.CoverURL != "http://cover/1" || c.Year != 1977 || c.TrackCount != 11 || !c.InLibrary || c.EditionMatch {
 		t.Errorf("candidate = %+v", c)
 	}
-	if res.Candidates[1].InLibrary {
+	if res.Candidates[1].InLibrary || res.Candidates[1].EditionMatch {
 		t.Error("second candidate marked in library")
+	}
+	if c := res.Candidates[2]; !c.InLibrary || !c.EditionMatch {
+		t.Errorf("edition candidate = %+v, want in library as another edition", c)
 	}
 	if len(res.Warnings) != 1 {
 		t.Errorf("warnings = %v, want the qobuz login warning", res.Warnings)

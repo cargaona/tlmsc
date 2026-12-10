@@ -10,8 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
+	"tlmsc/internal/match"
 	"tlmsc/internal/streamrip"
 )
 
@@ -156,14 +156,9 @@ func trimFolderSuffix(name string) string {
 
 // folderKey reduces a name to lower-case letters and digits, so the
 // characters streamrip strips or replaces in folder names do not matter.
+// It is match.Fold, which keeps diacritics, as this always did.
 func folderKey(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return match.Fold(s)
 }
 
 var musicExts = map[string]bool{".flac": true, ".mp3": true, ".ogg": true, ".m4a": true, ".wav": true, ".opus": true}

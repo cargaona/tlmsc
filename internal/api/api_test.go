@@ -13,6 +13,7 @@ import (
 	"tlmsc/internal/cover"
 	"tlmsc/internal/crate"
 	"tlmsc/internal/download"
+	"tlmsc/internal/match"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 )
@@ -39,8 +40,8 @@ func newTestServer(t *testing.T, token string) *httptest.Server {
 			t.Error("download ran in an API test")
 			return nil
 		},
-		HasAlbum: func(artist, album string) (bool, error) {
-			return strings.EqualFold(album, "discovery"), nil
+		MatchAlbum: func(artist, album string) (match.Kind, error) {
+			return match.Titles(album, "Discovery"), nil
 		},
 	}, false)
 
@@ -164,11 +165,15 @@ func TestLibraryHas(t *testing.T) {
 		t.Errorf("missing album = %d, want 400", code)
 	}
 	code, body := do(t, srv, "GET", "/api/library/has?artist=Daft+Punk&album=Discovery", "", "")
-	if code != 200 || body["in_library"] != true {
+	if code != 200 || body["in_library"] != true || body["edition_match"] != false {
 		t.Errorf("has = %d %v", code, body)
 	}
+	code, body = do(t, srv, "GET", "/api/library/has?artist=Daft+Punk&album=Discovery+(24+bits)", "", "")
+	if code != 200 || body["in_library"] != true || body["edition_match"] != true {
+		t.Errorf("edition = %d %v", code, body)
+	}
 	code, body = do(t, srv, "GET", "/api/library/has?artist=Daft+Punk&album=Homework", "", "")
-	if code != 200 || body["in_library"] != false {
+	if code != 200 || body["in_library"] != false || body["edition_match"] != false {
 		t.Errorf("has = %d %v", code, body)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 
+	"tlmsc/internal/match"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 )
@@ -246,8 +247,10 @@ func (r *InboxRunner) Refresh(ctx context.Context) bool {
 	return true
 }
 
+// inboxKey is the in-memory key of a suggestion already skipped this run.
+// The inbox table itself dedupes on store.NormalizeName, a stored key.
 func inboxKey(artist, title string) string {
-	return store.NormalizeName(artist) + "\x00" + store.NormalizeName(title)
+	return match.NormalizeArtist(artist) + "\x00" + match.NormalizeTitle(title)
 }
 
 // consider matches one suggestion to Deezer and files it: skipped when the
@@ -270,21 +273,22 @@ func (r *InboxRunner) consider(ctx context.Context, feed Feed, d Discovery, st *
 		return
 	}
 
-	match, ok := r.search(ctx, d)
+	found, ok := r.search(ctx, d)
 	if ctx.Err() != nil {
 		return
 	}
 	artist, title := d.Artist, d.Title
 	if ok {
-		artist, title = match.Artist, match.Title
+		artist, title = found.Artist, found.Title
 	}
-	if r.svc.libraryHas(artist, title) {
+	// Any edition in the library counts: the suggestion is not news.
+	if r.svc.libraryMatch(artist, title).Found() {
 		r.skipped[key] = true
 		st.skipped++
 		return
 	}
 	if ok {
-		if has, err := r.svc.store.HasJob(inboxSource, match.ID); err != nil {
+		if has, err := r.svc.store.HasJob(inboxSource, found.ID); err != nil {
 			fmt.Printf("[inbox] %v\n", err)
 			return
 		} else if has {
@@ -303,9 +307,9 @@ func (r *InboxRunner) consider(ctx context.Context, feed Feed, d Discovery, st *
 		MBID:        d.MBID,
 	}
 	if ok {
-		it.DeezerID = match.ID
-		if match.CoverURL != "" {
-			it.CoverURL = match.CoverURL
+		it.DeezerID = found.ID
+		if found.CoverURL != "" {
+			it.CoverURL = found.CoverURL
 		}
 	} else {
 		st.unmatched++
@@ -321,9 +325,9 @@ func (r *InboxRunner) consider(ctx context.Context, feed Feed, d Discovery, st *
 	st.added++
 
 	if feed.Auto && ok && r.autoAllowed() {
-		r.svc.remember(Candidate{Source: inboxSource, AlbumID: match.ID, Artist: match.Artist, Title: match.Title,
-			Year: match.Year, CoverURL: it.CoverURL})
-		job, err := r.svc.Request(inboxSource, match.ID)
+		r.svc.remember(Candidate{Source: inboxSource, AlbumID: found.ID, Artist: found.Artist, Title: found.Title,
+			Year: found.Year, CoverURL: it.CoverURL})
+		job, err := r.svc.Request(inboxSource, found.ID)
 		if err != nil {
 			fmt.Printf("[inbox] Auto request of %s - %s failed: %v\n", d.Artist, d.Title, err)
 			return
@@ -413,54 +417,48 @@ func stripEdition(title string) string {
 	return b.String()
 }
 
-// creditSeparators split an artist credit into its artists.
-var creditSeparators = []string{" & ", ", ", " feat. ", " feat ", " ft. ", " featuring ", " with ", " x ", " and ", " + ", " / "}
-
-// artistMatches reports whether a search result's artist is the suggested
-// credit, or its first artist ("A & B" matches A).
-func artistMatches(credit, artist string) bool {
-	want := store.NormalizeName(artist)
-	if want == "" {
-		return false
-	}
-	if store.NormalizeName(credit) == want {
-		return true
-	}
-	first := strings.ToLower(credit)
-	for _, sep := range creditSeparators {
-		if i := strings.Index(first, sep); i > 0 {
-			first = first[:i]
-		}
-	}
-	return store.NormalizeName(first) == want
-}
-
 // BestMatch picks the search result that is the suggested album: the
-// artist must match, and an exact (normalized) title beats the plain album,
-// which beats one that only matches once bracketed edition notes are
-// dropped from both. Ties go to the earlier
-// result. ok is false when nothing matches.
+// artist must match (match.ArtistsMatch), and an exact (normalized) title
+// beats the plain album, which beats one that only matches once edition
+// notes are dropped from both. Ties go to the earlier result. ok is false
+// when nothing matches.
 func BestMatch(artist, title string, albums []streamrip.Album) (streamrip.Album, bool) {
-	wantTitle := store.NormalizeName(title)
-	wantBare := store.NormalizeName(stripEdition(title))
 	best, bestScore := streamrip.Album{}, 0
 	for _, a := range albums {
-		if a.ID == "" || !artistMatches(artist, a.Artist) {
+		if a.ID == "" || !match.ArtistsMatch(artist, a.Artist) {
 			continue
 		}
-		score := 0
-		switch got := store.NormalizeName(a.Title); {
-		case got != "" && got == wantTitle:
-			score = 3
-		case wantBare != "" && got == wantBare:
-			// Our title has an edition note, the result is the plain album.
-			score = 2
-		case wantBare != "" && store.NormalizeName(stripEdition(a.Title)) == wantBare:
-			score = 1
-		}
-		if score > bestScore {
+		if score := titleScore(title, a.Title); score > bestScore {
 			best, bestScore = a, score
 		}
 	}
 	return best, bestScore > 0
+}
+
+// titleScore ranks how well a search result's title fits the suggested
+// one: 3 equal, 2 the result is the suggestion without its edition notes,
+// 1 equal once they are dropped from both, 0 not the album. Bracketed
+// parts mid-title (stripEdition) still count as edition notes here, as
+// they always have for the inbox; match.StripQualifiers only drops
+// trailing ones.
+func titleScore(want, got string) int {
+	switch match.Titles(want, got) {
+	case match.Exact:
+		return 3
+	case match.Edition:
+		if match.NormalizeTitle(got) == match.NormalizeTitle(match.StripQualifiers(want)) {
+			return 2
+		}
+		return 1
+	}
+	bare := match.NormalizeTitle(stripEdition(want))
+	switch {
+	case bare == "":
+		return 0
+	case match.NormalizeTitle(got) == bare:
+		return 2
+	case match.NormalizeTitle(stripEdition(got)) == bare:
+		return 1
+	}
+	return 0
 }

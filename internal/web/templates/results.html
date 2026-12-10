@@ -22,7 +22,7 @@
     <p class="meta">{{if .Year}}<span>{{.Year}}</span>{{end}}{{if .TrackCount}}<span>{{.TrackCount}} {{if eq .TrackCount 1}}track{{else}}tracks{{end}}</span>{{end}}</p>
   </div>
   <div class="card-action">
-    {{if .InLibrary}}<span class="pill ok">✓ In library</span>
+    {{if .InLibrary}}<span class="pill ok">✓ In library{{if .EditionMatch}} (another edition){{end}}</span>
     {{else}}{{template "get" .Get}}{{end}}
   </div>
 </article>{{end}}

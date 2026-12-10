@@ -15,6 +15,7 @@ import (
 	"tlmsc/internal/cover"
 	"tlmsc/internal/crate"
 	"tlmsc/internal/download"
+	"tlmsc/internal/match"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 )
@@ -52,8 +53,8 @@ func newTestEnv(t *testing.T, token string, albums []streamrip.Album) *testEnv {
 			t.Error("download ran in a web test")
 			return nil
 		},
-		HasAlbum: func(artist, album string) (bool, error) {
-			return album == "Discovery", nil
+		MatchAlbum: func(artist, album string) (match.Kind, error) {
+			return match.Titles(album, "Discovery"), nil
 		},
 	}, false)
 
@@ -100,6 +101,16 @@ func mustContain(t *testing.T, body string, wants ...string) {
 	}
 }
 
+// An album the library holds under another edition's name says so.
+func TestSearchRendersEditionMatch(t *testing.T) {
+	e := newTestEnv(t, "", []streamrip.Album{{ID: "777", Artist: "Daft Punk", Title: "Discovery (24 bits)"}})
+	body := e.do(htmx(httptest.NewRequest("GET", "/search?q=daft+punk", nil))).Body.String()
+	mustContain(t, body, "✓ In library (another edition)")
+	if strings.Contains(body, `name="album_id" value="777"`) {
+		t.Error("an album already in the library has a Get button")
+	}
+}
+
 func TestSearchRendersCards(t *testing.T) {
 	e := newTestEnv(t, "", testAlbums)
 
@@ -120,6 +131,10 @@ func TestSearchRendersCards(t *testing.T) {
 		"✓ In library", `name="album_id" value="555"`, `hx-post="/get"`)
 	if strings.Contains(body, `name="album_id" value="302127"`) {
 		t.Error("an album already in the library has a Get button")
+	}
+
+	if strings.Contains(body, "another edition") {
+		t.Error("an exact match is labelled as another edition")
 	}
 
 	// A reload of the pushed URL gets the whole page with the results.

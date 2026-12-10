@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"tlmsc/internal/listenbrainz"
+	"tlmsc/internal/match"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 )
@@ -30,8 +31,11 @@ func TestBestMatch(t *testing.T) {
 		{"fleetwood mac", "RUMOURS!", "3"},             // normalized
 		{"Fleetwood Mac", "Rumours [Remastered]", "3"}, // edition dropped on our side
 		{"Fleetwood Mac & Friends", "Tusk", "4"},       // first credited artist
-		{"Fleetwood Mac", "Mirage", ""},                // no title match
-		{"Nobody", "Rumours", ""},                      // no artist match
+		{"Fleetwood Mac feat. X", "Tusk", "4"},         // featured artist dropped
+		{"Fleetwood Mac", "Rumours - 2004 Remaster", "3"},
+		{"Fleetwood Mac", "(Live) Tusk", "4"}, // leading brackets, as before
+		{"Fleetwood Mac", "Mirage", ""},       // no title match
+		{"Nobody", "Rumours", ""},             // no artist match
 	}
 	for _, c := range cases {
 		got, ok := BestMatch(c.artist, c.title, albums)
@@ -98,8 +102,8 @@ func TestRefreshFilesSuggestions(t *testing.T) {
 	s, st := newTestService(t, Deps{
 		Sources: []string{"deezer"},
 		Search:  cat.search,
-		HasAlbum: func(artist, album string) (bool, error) {
-			return album == "Owned", nil
+		MatchAlbum: func(artist, album string) (match.Kind, error) {
+			return match.Titles(album, "Owned"), nil
 		},
 	})
 	st.Create(&store.Job{Source: "deezer", AlbumID: "15"})
