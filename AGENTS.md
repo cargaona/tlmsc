@@ -9,6 +9,16 @@ and `beet` CLI for library imports. Single external Go dependency: telegram-bot-
 Module: `tlmsc` | Go 1.25 | One integration test (`internal/streamrip/client_test.go`,
 skips without the `rip` CLI or credentials).
 
+## Agents and workflow
+
+- Work is tracked in the itsaplan kanban, project `desktop.TLM`
+  (https://kanban.charlei.lat/desktop/TLM). One card, one branch
+  `tlm-<n>-<slug>` in its own worktree off `origin/develop`, one PR against
+  `develop`. Agents never merge.
+- The repo's minister is `tlmsc` (`.claude/agents/tlmsc.md`). It follows the
+  cross-repo convention for orchestrators in cargaona/dot-files
+  `docs/orchestrators.md`.
+
 ## Project Structure
 
 ```
