@@ -3,9 +3,9 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"strings"
 	"time"
-	"unicode"
+
+	"tlmsc/internal/match"
 )
 
 // Inbox states. An item arrives new (or auto, when it was requested on its
@@ -41,15 +41,10 @@ type InboxItem struct {
 
 // NormalizeName lowercases s and keeps only letters and digits, so "AC/DC"
 // and "ac dc" compare equal. The inbox is unique on the normalized artist
-// and title.
+// and title, so this is match.Fold, the stable key: it does not fold
+// diacritics, which would orphan the keys of rows already stored.
 func NormalizeName(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return match.Fold(s)
 }
 
 const inboxColumns = `id, origin, artist, title, release_date, cover_url, mbid, deezer_id, state, job_id, created_at, requested_at`

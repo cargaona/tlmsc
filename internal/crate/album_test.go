@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"tlmsc/internal/cover"
+	"tlmsc/internal/match"
 )
 
 func TestAlbumByID(t *testing.T) {
@@ -15,7 +16,7 @@ func TestAlbumByID(t *testing.T) {
 			}
 			return cover.Info{CoverURL: "http://cover/1", Artist: "Daft Punk", Title: "Discovery", Year: 2001, TrackCount: 14}
 		},
-		HasAlbum: func(artist, album string) (bool, error) { return album == "Discovery", nil },
+		MatchAlbum: func(artist, album string) (match.Kind, error) { return match.Titles(album, "Discovery"), nil },
 	})
 
 	c, err := s.Album("deezer", "302127")

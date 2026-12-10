@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"tlmsc/internal/match"
 )
 
 const okSearch = `{"subsonic-response":{"status":"ok","version":"1.16.1","searchResult3":{"album":[
@@ -73,6 +75,53 @@ func TestHasAlbum(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("HasAlbum(%q, %q) = %v, want %v", tc.artist, tc.album, got, tc.want)
 		}
+	}
+}
+
+// Navidrome names the album "Perfecth (24 bits)" while beets and Deezer say
+// "Perfecth": that is the album in another edition.
+func TestMatchAlbumEdition(t *testing.T) {
+	const qotsa = `{"subsonic-response":{"status":"ok","version":"1.16.1","searchResult3":{"album":[
+	{"id":"q1","name":"Perfecth (24 bits)","artist":"Queens of the Stone Age"},
+	{"id":"q2","name":"Songs For The Deaf","artist":"Queens of the Stone Age"},
+	{"id":"q3","name":"Villains of the Wild","artist":"Queens of the Stone Age"},
+	{"id":"q4","name":"Rated R (Deluxe Edition)","artist":"Queens of the Stone Age"},
+	{"id":"q5","name":"Rated R","artist":"Queens of the Stone Age"}
+]}}}`
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query().Get("query"))
+		w.Write([]byte(qotsa))
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(srv.URL, "crate", "secret")
+
+	cases := []struct {
+		artist, album string
+		want          match.Kind
+	}{
+		{"Queens Of The Stone Age", "Perfecth", match.Edition},
+		{"Queens Of The Stone Age", "Songs for the Deaf", match.Exact},
+		{"Queens Of The Stone Age", "Rated R", match.Exact}, // the plain album beats the edition
+		{"Queens Of The Stone Age", "Villains", match.None},
+		{"Queens Of The Stone Age feat. Someone", "Perfecth", match.Edition},
+		{"Someone Else", "Perfecth", match.None},
+	}
+	for _, tc := range cases {
+		got, err := c.MatchAlbum(tc.artist, tc.album)
+		if err != nil {
+			t.Fatalf("MatchAlbum(%q, %q): %v", tc.artist, tc.album, err)
+		}
+		if got != tc.want {
+			t.Errorf("MatchAlbum(%q, %q) = %s, want %s", tc.artist, tc.album, got, tc.want)
+		}
+	}
+	if ok, err := c.HasAlbum("Queens Of The Stone Age", "Perfecth"); !ok || err != nil {
+		t.Errorf("HasAlbum(Perfecth) = %v, %v; want true", ok, err)
+	}
+	// The featured credit shares the artist's cached lookup.
+	if want := []string{"Queens Of The Stone Age", "Someone Else"}; !slices.Equal(queries, want) {
+		t.Errorf("queries = %q, want %q", queries, want)
 	}
 }
 

@@ -21,8 +21,8 @@ func (s *Service) Album(source, albumID string) (Candidate, error) {
 		Year:       info.Year,
 		TrackCount: info.TrackCount,
 		CoverURL:   info.CoverURL,
-		InLibrary:  s.libraryHas(info.Artist, info.Title),
 	}
+	c.setLibrary(s.libraryMatch(info.Artist, info.Title))
 
 	s.mu.Lock()
 	s.seen[seenKey(source, albumID)] = c

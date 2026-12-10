@@ -195,7 +195,11 @@ DEBUG=false
 Open `CRATE_ADDR` in a browser (e.g. https://crate.charlei.lat). Search by
 artist or title, or paste a Deezer album link (`https://www.deezer.com/album/302127`)
 to go straight to that album; each card shows the cover, year, track count and
-source, and either "In library" or **Get**. The queue sits beside the results
+source, and either "In library" or **Get**. An album the library holds only
+under another edition's name (Navidrome's "Perfecth (24 bits)" for Deezer's
+"Perfecth") shows "In library (another edition)": names match ignoring case,
+accents, punctuation and featured artists, and failing that with trailing
+qualifiers like "(Deluxe Edition)" or " - 2011 Remaster" dropped. The queue sits beside the results
 on a wide screen and behind the Queue tab on a phone, and refreshes every 3 s
 while something is downloading. On an iPhone, Share → Add to Home Screen
 installs it as a standalone app.
@@ -270,14 +274,15 @@ touches neither rip nor Navidrome, so it is safe as a liveness probe.
 | `GET`  | `/api/jobs` | `?limit=50` (optional, max 500) | `{"jobs":[...]}`, newest first |
 | `POST` | `/api/jobs/{id}/cancel` | | `200` with the canceled job; `409` if it already started; `404` if unknown |
 | `POST` | `/api/jobs/{id}/retry-import` | | `202` with the job, now `importing`; `409` with the reason if it is not a failed job, or its folder or audio cannot be found in staging; `404` if unknown |
-| `GET`  | `/api/library/has` | `?artist=...&album=...` | `{"in_library":true}` |
+| `GET`  | `/api/library/has` | `?artist=...&album=...` | `{"in_library":true,"edition_match":false}` |
 | `GET`  | `/api/inbox` | `?state=new` (default; also `accepted`, `dismissed`, `auto`, `all`) | `{"items":[...],"new":3}`, newest first |
 | `POST` | `/api/inbox/{id}/accept` | | `202` with `{"item","job"}`; `409` with the reason if it is not new or has no Deezer match; `404` if unknown |
 | `POST` | `/api/inbox/{id}/dismiss` | | `200` with `{"item"}`; `409` if it is not new; `404` if unknown |
 | `GET`  | `/api/sources` | `?refresh=true` (optional: check now) | `{"sources":[{"source","status","message","details","checked_at"}]}` |
 
 A candidate: `source`, `album_id`, `artist`, `title`, `year`, `track_count`,
-`cover_url` (the last three when known) and `in_library`. `warnings` explains
+`cover_url` (the last three when known), `in_library` and `edition_match`
+(true when the library has the album only as another edition). `warnings` explains
 sources that could not be searched, e.g. an expired Deezer ARL.
 
 A job: `id`, `source`, `album_id`, `artist`, `title`, `year`, `cover_url`,
@@ -452,12 +457,12 @@ behind the same `CRATE_TOKEN` bearer auth as `/api/*`.
 
 | Tool | Arguments | Returns |
 |------|-----------|---------|
-| `search_release` | `query` | up to 10 `albums` (`source`, `album_id`, `artist`, `title`, `year`, `tracks`, `cover_url`, `in_library`) and `warnings` |
+| `search_release` | `query` | up to 10 `albums` (`source`, `album_id`, `artist`, `title`, `year`, `tracks`, `cover_url`, `in_library`, `edition_match`) and `warnings` |
 | `request_download` | `source`, `album_id` | the job |
 | `list_jobs` | | the 20 most recent jobs: `job_id`, `status`, `percent`, `reason`, ... |
 | `cancel_job` | `job_id` | the canceled job; an error if it does not exist or already started |
 | `retry_import` | `job_id` | the job, now importing; an error if it is not a failed job or its files left staging |
-| `library_has` | `artist`, `album` | `{"in_library": true}` |
+| `library_has` | `artist`, `album` | `{"in_library": true, "edition_match": false}` |
 | `inbox_list` | `state` (optional, default `new`) | `items` (`inbox_id`, `origin`, `artist`, `title`, `release_date`, `deezer_id`, `state`, `job_id`, ...) |
 | `inbox_accept` | `inbox_id` | the item, now `accepted`, and its job; an error if it is not new or has no Deezer match |
 | `inbox_dismiss` | `inbox_id` | the item, now `dismissed` |

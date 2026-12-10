@@ -86,17 +86,17 @@ func main() {
 	checker := sourceHealth(cfg, library)
 
 	svc := crate.NewService(jobStore, crate.Deps{
-		Sources:  cfg.Sources,
-		Search:   streamripClient.Search,
-		Lookup:   cover.Lookup,
-		Download: downloadWorker.Download,
-		Folder:   importer.AlbumDir,
-		HasAudio: beets.HasMusicFiles,
-		Import:   importer.ImportDir,
-		HasAlbum: library.HasAlbum,
-		Rescan:   library.StartScan,
-		Soulseek: soulseekFetch(cfg),
-		Health:   checker,
+		Sources:    cfg.Sources,
+		Search:     streamripClient.Search,
+		Lookup:     cover.Lookup,
+		Download:   downloadWorker.Download,
+		Folder:     importer.AlbumDir,
+		HasAudio:   beets.HasMusicFiles,
+		Import:     importer.ImportDir,
+		MatchAlbum: library.MatchAlbum,
+		Rescan:     library.StartScan,
+		Soulseek:   soulseekFetch(cfg),
+		Health:     checker,
 	}, cfg.DebugMode)
 	// A source going down or degraded is pushed (once per outage, when push
 	// is on); coming back re-arms it.

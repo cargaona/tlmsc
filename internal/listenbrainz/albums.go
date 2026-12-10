@@ -3,7 +3,8 @@ package listenbrainz
 import (
 	"sort"
 	"strings"
-	"unicode"
+
+	"tlmsc/internal/match"
 )
 
 // Album is tracks or listens rolled up to the album they come from.
@@ -14,17 +15,6 @@ type Album struct {
 	CoverURL string
 	// Count is how many tracks (or listens) fell into the album.
 	Count int
-}
-
-// normalize lowercases s and keeps only letters and digits.
-func normalize(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
 
 // rollup groups items into albums: by release MBID when there is one, else
@@ -43,7 +33,7 @@ func (r *rollup) add(artist, title, mbid, cover string) {
 	if strings.TrimSpace(title) == "" || strings.TrimSpace(artist) == "" {
 		return
 	}
-	nameKey := "name:" + normalize(artist) + "\x00" + normalize(title)
+	nameKey := "name:" + match.NormalizeTitle(artist) + "\x00" + match.NormalizeTitle(title)
 	mbidKey := ""
 	if mbid != "" {
 		mbidKey = "mbid:" + strings.ToLower(mbid)

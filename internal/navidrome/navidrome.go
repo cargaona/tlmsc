@@ -12,7 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
+
+	"tlmsc/internal/match"
 )
 
 const (
@@ -32,7 +33,7 @@ const (
 // user or password is disabled: HasAlbum reports false and StartScan does
 // nothing, and no request is ever sent.
 //
-// HasAlbum fetches an artist's albums once (one search3 per artist, reused
+// MatchAlbum fetches an artist's albums once (one search3 per artist, reused
 // for artistCacheTTL) and matches titles locally. After a rejected login it
 // stops calling for authPause, logging once, and reports false meanwhile.
 type Client struct {
@@ -168,22 +169,32 @@ func newSalt() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// HasAlbum reports whether the library holds an album by artist with this
-// title, ignoring case and punctuation. A disabled or paused client reports
-// false without calling.
+// HasAlbum reports whether the library holds the album in any edition; see
+// MatchAlbum.
 func (c *Client) HasAlbum(artist, album string) (bool, error) {
+	kind, err := c.MatchAlbum(artist, album)
+	return kind.Found(), err
+}
+
+// MatchAlbum reports how well the library holds an album by artist with
+// this title: match.Exact when the names are equal once case, diacritics,
+// punctuation and featured artists are folded, match.Edition when they are
+// only equal with qualifiers like "(24 bits)" stripped from both titles,
+// match.None otherwise. A disabled or paused client reports match.None
+// without calling.
+func (c *Client) MatchAlbum(artist, album string) (match.Kind, error) {
 	if !c.Enabled() {
-		return false, nil
+		return match.None, nil
 	}
-	wantArtist, wantAlbum := normalize(artist), normalize(album)
-	if wantAlbum == "" {
-		return false, nil
+	wantArtist := match.NormalizeArtist(artist)
+	if match.NormalizeTitle(album) == "" {
+		return match.None, nil
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.paused() {
-		return false, nil
+		return match.None, nil
 	}
 
 	var albums []subsonicAlbum
@@ -191,15 +202,15 @@ func (c *Client) HasAlbum(artist, album string) (bool, error) {
 		// No artist to batch on: look the title up on its own.
 		resp, err := c.search(album)
 		if err != nil {
-			return false, err
+			return match.None, err
 		}
 		albums = resp
 	} else {
 		cached, ok := c.artists[wantArtist]
 		if !ok || c.now().Sub(cached.fetched) > artistCacheTTL {
-			resp, err := c.search(artist)
+			resp, err := c.search(match.StripFeaturing(artist))
 			if err != nil {
-				return false, err
+				return match.None, err
 			}
 			if len(c.artists) > 1000 {
 				c.artists = make(map[string]artistAlbums)
@@ -210,12 +221,16 @@ func (c *Client) HasAlbum(artist, album string) (bool, error) {
 		albums = cached.albums
 	}
 
+	best := match.None
 	for _, a := range albums {
-		if normalize(a.Name) == wantAlbum && normalize(a.Artist) == wantArtist {
-			return true, nil
+		switch match.Album(artist, album, a.Artist, a.Name) {
+		case match.Exact:
+			return match.Exact, nil
+		case match.Edition:
+			best = match.Edition
 		}
 	}
-	return false, nil
+	return best, nil
 }
 
 // search runs one search3 for albums matching query (Navidrome matches album
@@ -250,16 +265,4 @@ func (c *Client) StartScan() error {
 		c.artists = make(map[string]artistAlbums)
 	}
 	return err
-}
-
-// normalize lowercases s and keeps only letters and digits, so "AC/DC" and
-// "ac dc" compare equal.
-func normalize(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }

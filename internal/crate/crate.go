@@ -16,6 +16,7 @@ import (
 	"tlmsc/internal/cover"
 	"tlmsc/internal/download"
 	"tlmsc/internal/health"
+	"tlmsc/internal/match"
 	"tlmsc/internal/slskd"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
@@ -60,6 +61,10 @@ type Candidate struct {
 	TrackCount int    `json:"track_count,omitempty"`
 	CoverURL   string `json:"cover_url,omitempty"`
 	InLibrary  bool   `json:"in_library"`
+	// EditionMatch is set with InLibrary when the library holds the album
+	// only under another edition's name, "Perfecth (24 bits)" for
+	// "Perfecth".
+	EditionMatch bool `json:"edition_match"`
 }
 
 // SearchResult is a search's candidates plus anything the user should know
@@ -71,7 +76,7 @@ type SearchResult struct {
 
 // Deps are the outside world the service drives. Each is a function so
 // tests can swap in fakes; main wires the real rip, Deezer, beets and
-// Navidrome. A nil Lookup, Folder, HasAudio, Import, HasAlbum or Rescan is a
+// Navidrome. A nil Lookup, Folder, HasAudio, Import, MatchAlbum or Rescan is a
 // no-op that reports success.
 type Deps struct {
 	// Sources are the backends searched, in order.
@@ -91,8 +96,9 @@ type Deps struct {
 	// Import moves an album folder into the library; its error is
 	// user-facing.
 	Import func(dir string) error
-	// HasAlbum asks the library whether it already holds an album.
-	HasAlbum func(artist, album string) (bool, error)
+	// MatchAlbum asks the library whether it already holds an album, and
+	// whether under the same name or another edition's.
+	MatchAlbum func(artist, album string) (match.Kind, error)
 	// Rescan asks the library server to pick up new files.
 	Rescan func() error
 	// Soulseek, when set, is tried before Download for Deezer albums: it
@@ -140,8 +146,8 @@ func NewService(st *store.Store, deps Deps, debug bool) *Service {
 	if deps.Import == nil {
 		deps.Import = func(string) error { return nil }
 	}
-	if deps.HasAlbum == nil {
-		deps.HasAlbum = func(string, string) (bool, error) { return false, nil }
+	if deps.MatchAlbum == nil {
+		deps.MatchAlbum = func(string, string) (match.Kind, error) { return match.None, nil }
 	}
 	if deps.Rescan == nil {
 		deps.Rescan = func() error { return nil }
@@ -232,7 +238,8 @@ func (s *Service) Search(query string) SearchResult {
 	return result
 }
 
-// enrich fills in cover, year, track count and InLibrary, a few at a time.
+// enrich fills in cover, year, track count, InLibrary and EditionMatch, a
+// few at a time.
 func (s *Service) enrich(cands []Candidate) {
 	sem := make(chan struct{}, lookupWorkers)
 	var wg sync.WaitGroup
@@ -253,29 +260,44 @@ func (s *Service) enrich(cands []Candidate) {
 			if c.TrackCount == 0 {
 				c.TrackCount = info.TrackCount
 			}
-			c.InLibrary = s.libraryHas(c.Artist, c.Title)
+			c.setLibrary(s.libraryMatch(c.Artist, c.Title))
 		}(&cands[i])
 	}
 	wg.Wait()
 }
 
-// libraryHas is LibraryHas for places where an error just means "no".
-func (s *Service) libraryHas(artist, album string) bool {
-	has, err := s.deps.HasAlbum(artist, album)
-	if err != nil {
-		fmt.Printf("[navidrome] library check failed for %s - %s: %v\n", artist, album, err)
-		return false
-	}
-	return has
+// setLibrary records how the library holds the candidate.
+func (c *Candidate) setLibrary(kind match.Kind) {
+	c.InLibrary = kind.Found()
+	c.EditionMatch = kind == match.Edition
 }
 
-// LibraryHas reports whether the library already holds the album.
-func (s *Service) LibraryHas(artist, album string) (bool, error) {
-	has, err := s.deps.HasAlbum(artist, album)
+// libraryMatch is LibraryMatch for places where an error just means "no".
+func (s *Service) libraryMatch(artist, album string) match.Kind {
+	kind, err := s.deps.MatchAlbum(artist, album)
 	if err != nil {
-		return false, fmt.Errorf("library check failed: %w", err)
+		fmt.Printf("[navidrome] library check failed for %s - %s: %v\n", artist, album, err)
+		return match.None
 	}
-	return has, nil
+	return kind
+}
+
+// LibraryHas reports whether the library already holds the album, in any
+// edition.
+func (s *Service) LibraryHas(artist, album string) (bool, error) {
+	kind, err := s.LibraryMatch(artist, album)
+	return kind.Found(), err
+}
+
+// LibraryMatch reports whether the library already holds the album:
+// match.Exact under the same name, match.Edition under another edition's
+// ("Perfecth (24 bits)" for "Perfecth"), match.None if not at all.
+func (s *Service) LibraryMatch(artist, album string) (match.Kind, error) {
+	kind, err := s.deps.MatchAlbum(artist, album)
+	if err != nil {
+		return match.None, fmt.Errorf("library check failed: %w", err)
+	}
+	return kind, nil
 }
 
 var albumIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)

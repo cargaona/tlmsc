@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"tlmsc/internal/crate"
+	"tlmsc/internal/match"
 	"tlmsc/internal/store"
 )
 
@@ -207,13 +208,13 @@ func (s *Server) handleLibraryHas(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "artist and album are required")
 		return
 	}
-	has, err := s.crate.LibraryHas(artist, album)
+	kind, err := s.crate.LibraryMatch(artist, album)
 	if err != nil {
 		fmt.Printf("[api] %v\n", err)
 		writeError(w, http.StatusBadGateway, "library check failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"in_library": has})
+	writeJSON(w, http.StatusOK, map[string]bool{"in_library": kind.Found(), "edition_match": kind == match.Edition})
 }
 
 // handleInbox lists inbox items, new ones unless ?state= says otherwise

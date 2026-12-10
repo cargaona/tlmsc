@@ -17,6 +17,7 @@ import (
 	"tlmsc/internal/cover"
 	"tlmsc/internal/crate"
 	"tlmsc/internal/download"
+	"tlmsc/internal/match"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 )
@@ -52,11 +53,11 @@ func newTestService(t *testing.T) (*crate.Service, *store.Store) {
 			t.Error("download ran in an MCP test")
 			return nil
 		},
-		HasAlbum: func(artist, album string) (bool, error) {
+		MatchAlbum: func(artist, album string) (match.Kind, error) {
 			if artist == "down" {
-				return false, errors.New("navidrome unreachable")
+				return match.None, errors.New("navidrome unreachable")
 			}
-			return strings.EqualFold(album, "discovery"), nil
+			return match.Titles(album, "Discovery"), nil
 		},
 	}, false)
 	return svc, st
@@ -223,12 +224,18 @@ func TestLibraryHas(t *testing.T) {
 
 	var out LibraryHasOutput
 	call(t, cs, "library_has", map[string]any{"artist": "Daft Punk", "album": "Discovery"}, &out)
-	if !out.InLibrary {
-		t.Error("Discovery not in library")
+	if !out.InLibrary || out.EditionMatch {
+		t.Errorf("Discovery = %+v, want an exact match", out)
 	}
+	out = LibraryHasOutput{}
+	call(t, cs, "library_has", map[string]any{"artist": "Daft Punk", "album": "Discovery (24 bits)"}, &out)
+	if !out.InLibrary || !out.EditionMatch {
+		t.Errorf("Discovery (24 bits) = %+v, want an edition match", out)
+	}
+	out = LibraryHasOutput{}
 	call(t, cs, "library_has", map[string]any{"artist": "Daft Punk", "album": "Homework"}, &out)
-	if out.InLibrary {
-		t.Error("Homework in library")
+	if out.InLibrary || out.EditionMatch {
+		t.Errorf("Homework = %+v, want no match", out)
 	}
 }
 

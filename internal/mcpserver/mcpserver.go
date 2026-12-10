@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"tlmsc/internal/crate"
+	"tlmsc/internal/match"
 	"tlmsc/internal/store"
 )
 
@@ -40,6 +41,9 @@ type Album struct {
 	Tracks    int    `json:"tracks,omitempty" jsonschema:"number of tracks"`
 	CoverURL  string `json:"cover_url,omitempty"`
 	InLibrary bool   `json:"in_library" jsonschema:"true if the library already holds this album"`
+	// EditionMatch is set with InLibrary when the library has the album
+	// under another edition's name.
+	EditionMatch bool `json:"edition_match" jsonschema:"true if the library holds this album only as another edition, e.g. 'Perfecth (24 bits)' for 'Perfecth'"`
 }
 
 // Job is a download request and how far it got.
@@ -100,7 +104,8 @@ type LibraryHasInput struct {
 
 // LibraryHasOutput is library_has' result.
 type LibraryHasOutput struct {
-	InLibrary bool `json:"in_library"`
+	InLibrary    bool `json:"in_library"`
+	EditionMatch bool `json:"edition_match" jsonschema:"true if the library holds the album only as another edition"`
 }
 
 // tools binds the MCP tools to the crate service.
@@ -199,14 +204,15 @@ func (t *tools) searchRelease(_ context.Context, _ *mcp.CallToolRequest, in Sear
 			break
 		}
 		out.Albums = append(out.Albums, Album{
-			Source:    c.Source,
-			AlbumID:   c.AlbumID,
-			Artist:    c.Artist,
-			Title:     c.Title,
-			Year:      c.Year,
-			Tracks:    c.TrackCount,
-			CoverURL:  c.CoverURL,
-			InLibrary: c.InLibrary,
+			Source:       c.Source,
+			AlbumID:      c.AlbumID,
+			Artist:       c.Artist,
+			Title:        c.Title,
+			Year:         c.Year,
+			Tracks:       c.TrackCount,
+			CoverURL:     c.CoverURL,
+			InLibrary:    c.InLibrary,
+			EditionMatch: c.EditionMatch,
 		})
 	}
 	return nil, out, nil
@@ -271,10 +277,10 @@ func (t *tools) libraryHas(_ context.Context, _ *mcp.CallToolRequest, in Library
 	if artist == "" || album == "" {
 		return nil, LibraryHasOutput{}, fmt.Errorf("artist and album are required")
 	}
-	has, err := t.crate.LibraryHas(artist, album)
+	kind, err := t.crate.LibraryMatch(artist, album)
 	if err != nil {
 		fmt.Printf("[mcp] library_has: %v\n", err)
 		return nil, LibraryHasOutput{}, fmt.Errorf("library check failed; the library server may be down")
 	}
-	return nil, LibraryHasOutput{InLibrary: has}, nil
+	return nil, LibraryHasOutput{InLibrary: kind.Found(), EditionMatch: kind == match.Edition}, nil
 }

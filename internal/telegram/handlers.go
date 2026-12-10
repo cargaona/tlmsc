@@ -120,6 +120,9 @@ func buildCarouselCaption(result *albumResult) string {
 	var libraryStr string
 	if result.InLibrary {
 		libraryStr = "\n📚 Already in the library"
+		if result.EditionMatch {
+			libraryStr += " \\(another edition\\)"
+		}
 	}
 	return fmt.Sprintf("*%s* \\- %s%s\n%s %s%s",
 		escapeMarkdownV2(result.Album.Artist),
@@ -315,8 +318,9 @@ func (h *Handlers) HandleSearch(update *Update) error {
 				CoverURL:   c.CoverURL,
 				TrackCount: c.TrackCount,
 			},
-			Source:    c.Source,
-			InLibrary: c.InLibrary,
+			Source:       c.Source,
+			InLibrary:    c.InLibrary,
+			EditionMatch: c.EditionMatch,
 		})
 	}
 
@@ -656,6 +660,8 @@ type albumResult struct {
 	Album     streamrip.Album
 	Source    string
 	InLibrary bool
+	// EditionMatch is set when the library has another edition.
+	EditionMatch bool
 }
 
 // searchState stores carousel state for search results
