@@ -283,6 +283,47 @@ body[data-tab="inbox"] .results-wrap, body[data-tab="inbox"] .queue-panel { disp
 /* Notifications toggle */
 .panel-actions { display: flex; align-items: center; gap: 8px; }
 .push-hint { color: var(--muted); font-size: 14px; margin: 0 0 8px; }
+
+/* Ask: a chat over Crate's tools, behind its own tab. */
+body:not([data-tab="ask"]) .ask-wrap { display: none; }
+body[data-tab="ask"] .results-wrap, body[data-tab="ask"] .queue-panel, body[data-tab="ask"] .inbox-wrap { display: none; }
+.nav-ask { position: relative; flex: none; display: none; }
+.nav-ask[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.ask { max-width: 760px; }
+.ask-log { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
+.ask-hint { color: var(--muted); padding: 8px 0; }
+.ask-msg { padding: 10px 14px; border-radius: var(--radius); font-size: 15px; overflow-wrap: anywhere; min-width: 0; }
+.ask-msg.user { align-self: flex-end; max-width: 85%; background: var(--accent); color: var(--on-accent); white-space: pre-wrap; }
+.ask-msg.bot { align-self: stretch; background: var(--surface); box-shadow: var(--shadow); }
+.ask-text { white-space: pre-wrap; }
+.ask-text + .ask-text, .ask-status + .ask-text { margin-top: 8px; }
+.ask-status { margin-top: 6px; color: var(--muted); font-size: 13px; }
+.ask-error { margin-top: 6px; color: var(--err); font-size: 14px; }
+.ask-note { margin-top: 6px; color: var(--muted); font-size: 13px; }
+.ask-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.ask-actions .btn { max-width: 100%; height: auto; padding-top: 8px; padding-bottom: 8px; white-space: normal; text-align: left; }
+.ask-actions .get, .ask-actions .ask-get { display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
+.ask-actions .pill { width: auto; }
+.ask-form {
+  position: sticky; bottom: calc(env(safe-area-inset-bottom) + var(--tabbar) + 8px);
+  display: flex; gap: 8px; align-items: flex-end;
+  padding: 8px 0; background: var(--bg);
+}
+.ask-form textarea {
+  flex: 1; min-width: 0; min-height: 44px; max-height: 40vh; padding: 10px 14px; resize: vertical;
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface); color: var(--text);
+  font: inherit; font-size: 16px; /* 16px keeps iOS from zooming in */
+}
+.ask-form textarea:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 2px; }
+@media (min-width: 960px) {
+  .ask-wrap { grid-column: 1; grid-row: 1; }
+  body[data-tab="ask"] .results-wrap { display: none; }
+  body[data-tab="ask"] .queue-panel { display: block; }
+  .nav-ask { display: inline-flex; }
+  .ask-form { bottom: 16px; }
+}
+
 /* Source-health banner: in the flow under the top bar, never over the page. */
 .source-banner {
   max-width: 1400px; margin: 12px auto 0;

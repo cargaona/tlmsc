@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"tlmsc/internal/api"
+	"tlmsc/internal/ask"
 	"tlmsc/internal/beets"
 	"tlmsc/internal/config"
 	"tlmsc/internal/cover"
@@ -21,6 +22,7 @@ import (
 	"tlmsc/internal/health"
 	"tlmsc/internal/listenbrainz"
 	"tlmsc/internal/mcpserver"
+	"tlmsc/internal/meridian"
 	"tlmsc/internal/navidrome"
 	"tlmsc/internal/push"
 	"tlmsc/internal/slskd"
@@ -151,7 +153,7 @@ func main() {
 	apiServer := api.NewServer(svc, cfg.CrateToken)
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", apiServer.RequireToken(mcpserver.NewHandler(svc)))
-	mux.Handle("/", web.NewServer(svc, cfg.CrateToken, cfg.DebugMode).WithPush(pusher).Handler(apiServer.Handler()))
+	mux.Handle("/", web.NewServer(svc, cfg.CrateToken, cfg.DebugMode).WithPush(pusher).WithAsk(startAsk(cfg, svc)).Handler(apiServer.Handler()))
 	server := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           mux,
@@ -280,6 +282,18 @@ func startPush(cfg *config.Config, st *store.Store, svc *crate.Service) *push.Se
 	svc.SetNotifier(pusher.Notify)
 	fmt.Println("[push] Web Push notifications enabled")
 	return pusher
+}
+
+// startAsk builds Ask over Meridian, or returns nil (the tab hidden) with
+// one log line when Meridian is not configured. The key is never logged.
+func startAsk(cfg *config.Config, svc *crate.Service) *ask.Service {
+	if !cfg.AskEnabled() {
+		fmt.Println("[ask] MERIDIAN_URL or MERIDIAN_API_KEY not set: Ask disabled")
+		return nil
+	}
+	model := meridian.NewClient(cfg.MeridianURL, cfg.MeridianAPIKey, cfg.AskModel, cfg.AskMaxTokens, cfg.DebugMode)
+	fmt.Printf("[ask] Ask enabled: %s through %s, up to %d tokens a reply\n", cfg.AskModel, cfg.MeridianURL, cfg.AskMaxTokens)
+	return ask.New(model, svc, ask.Options{})
 }
 
 // printVAPIDKeys prints a new key pair in the form the env vars take.

@@ -1,0 +1,25 @@
+{{define "ask"}}<section id="ask" class="ask" aria-labelledby="ask-heading">
+<div class="panel-head">
+  <h2 id="ask-heading">Ask</h2>
+  <button type="button" id="ask-reset" class="btn ghost small">New chat</button>
+</div>
+<div id="ask-log" class="ask-log" aria-live="polite">
+  <p class="ask-hint">Ask about albums, the queue or the inbox. Crate looks things up for you; anything that downloads or changes something waits for your tap.</p>
+</div>
+<form id="ask-form" class="ask-form" action="/ask" method="post">
+  <textarea name="q" rows="2" maxlength="2000" placeholder="Is the new Boards of Canada out?" aria-label="Your question" required></textarea>
+  <button type="submit" class="btn primary">Ask</button>
+</form>
+</section>{{end}}
+
+{{define "ask-actions"}}{{if .Actions}}<div class="ask-actions">{{range .Actions}}{{template "ask-action" .}}{{end}}</div>{{end}}
+{{range .Notes}}<p class="ask-note">{{.}}</p>{{end}}{{end}}
+
+{{define "ask-action"}}{{if eq .Tool "request_download"}}<form class="ask-action ask-get" hx-post="/get" hx-swap="outerHTML" hx-disabled-elt="find button">
+  <input type="hidden" name="source" value="{{.Source}}">
+  <input type="hidden" name="album_id" value="{{.AlbumID}}">
+  <button type="submit" class="btn primary">Get {{if .Label}}{{.Label}}{{else}}{{sourceName .Source}} album {{.AlbumID}}{{end}}</button>
+</form>
+{{else if eq .Tool "cancel_job"}}<button type="button" class="btn ghost ask-action" hx-post="/jobs/{{.ID}}/cancel" hx-target="#queue" hx-swap="outerHTML" hx-disabled-elt="this">Cancel {{if .Label}}{{.Label}}{{else}}job {{.ID}}{{end}}</button>
+{{else if eq .Tool "inbox_accept"}}<button type="button" class="btn primary ask-action" hx-post="/inbox/{{.ID}}/accept" hx-swap="none" hx-disabled-elt="this">Accept {{if .Label}}{{.Label}}{{else}}inbox item {{.ID}}{{end}}</button>
+{{end}}{{end}}
