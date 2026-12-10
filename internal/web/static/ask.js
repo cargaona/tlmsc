@@ -20,8 +20,9 @@
     return e;
   }
 
+  // The log scrolls inside the view; the form stays pinned under it.
   function scroll() {
-    form.scrollIntoView({ block: "end" });
+    log.scrollTop = log.scrollHeight;
   }
 
   // readEvents parses an event stream, calling on(event, data) per event.

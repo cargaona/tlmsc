@@ -60,7 +60,7 @@ func TestAskStreamsAndWritesOnlyByTap(t *testing.T) {
 	e.web.WithAsk(ask.New(model, e.svc, ask.Options{}))
 
 	page := e.do(httptest.NewRequest("GET", "/", nil)).Body.String()
-	mustContain(t, page, `data-tab="ask"`, `src="/static/ask.js"`, `id="ask-form"`, `class="nav-ask`)
+	mustContain(t, page, `data-tab="ask"`, `src="/static/ask.js?v=`, `id="ask-form"`, `class="nav-link" href="/ask" data-tab="ask"`)
 	mustContain(t, e.do(httptest.NewRequest("GET", "/ask", nil)).Body.String(), `<body data-tab="ask">`)
 
 	rec := e.do(postForm("/ask", url.Values{"q": {"get me homework"}}))

@@ -1,31 +1,52 @@
-{{define "queue"}}<section id="queue" class="queue" hx-get="/queue" hx-swap="outerHTML"
-  hx-trigger="{{if .Poll}}every {{.Poll}}, {{end}}queue-changed from:body">
+{{define "queue"}}<section id="queue" class="queue" aria-labelledby="queue-heading"
+  hx-get="/queue" hx-swap="outerHTML" hx-trigger="queue-changed from:body">
+<div class="view-head">
+  <h1 id="queue-heading">Queue</h1>
+  {{if or .Failed .Recent}}<button type="button" class="btn ghost small" hx-post="/queue/clear" hx-target="#queue" hx-swap="outerHTML" hx-disabled-elt="this" title="Hide done and failed jobs from this view; nothing is deleted">Clear finished</button>{{end}}
+</div>
 {{if .Error}}<p class="notice error">{{.Error}}</p>
-{{else if not .Jobs}}<p class="queue-empty">Nothing yet. Albums you get show up here.</p>
-{{else}}<ul class="jobs">{{range .Jobs}}{{template "job" .}}{{end}}</ul>{{end}}
-</section>{{if .OOB}}<span id="queue-count" class="count" hx-swap-oob="true"{{if not .Active}} hidden{{end}}>{{.Active}}</span>{{end}}{{end}}
+{{else}}{{template "queue-active" .}}
+{{if .Failed}}<section class="queue-section" aria-labelledby="queue-failed">
+  <h2 id="queue-failed">Failed <span class="section-count">{{len .Failed}}</span></h2>
+  <ul class="jobs">{{range .Failed}}{{template "job" .}}{{end}}</ul>
+</section>{{end}}
+{{if .Recent}}<section class="queue-section" aria-labelledby="queue-recent">
+  <h2 id="queue-recent">Recent</h2>
+  <ul class="jobs">{{range .Recent}}{{template "job" .}}{{end}}</ul>
+</section>{{end}}
+{{if .Cleared}}<p class="queue-cleared">{{.Cleared}} finished {{if eq .Cleared 1}}job{{else}}jobs{{end}} hidden.
+  <button type="button" class="link-btn" hx-post="/queue/show-all" hx-target="#queue" hx-swap="outerHTML">Show all</button></p>{{end}}
+{{end}}
+</section>{{if .OOB}}{{template "count" .}}{{end}}{{end}}
 
-{{define "job"}}<li class="job status-{{.Status}}">
-  {{if .CoverURL}}<img class="thumb" src="{{.CoverURL}}" alt="" loading="lazy" decoding="async">{{else}}<div class="thumb thumb-blank">{{template "logo"}}</div>{{end}}
+{{define "queue-active"}}<section id="queue-active" class="queue-section" aria-labelledby="queue-active-heading"{{if .Poll}}
+  hx-get="/queue/active?ids={{jobIDs .Active}}" hx-trigger="every {{.Poll}}" hx-swap="outerHTML"{{end}}>
+  <h2 id="queue-active-heading">Active{{if .Active}} <span class="section-count">{{len .Active}}</span>{{end}}</h2>
+  {{if .Active}}<ul class="jobs">{{range .Active}}{{template "job" .}}{{end}}</ul>
+  {{else}}<p class="queue-empty">Nothing downloading. Albums you get show up here.</p>{{end}}
+</section>{{end}}
+
+{{define "queue-active-oob"}}{{template "queue-active" .}}{{template "count" .}}{{end}}
+
+{{define "job"}}<li class="job status-{{.Status}}" id="job-{{.ID}}">
+  {{if .CoverURL}}<img class="thumb" src="{{.CoverURL}}" alt="" width="48" height="48" loading="lazy" decoding="async">{{else}}<div class="thumb thumb-blank">{{template "logo"}}</div>{{end}}
   <div class="job-body">
-    <p class="job-title" title="{{.Title}}">{{if .Title}}{{.Title}}{{else}}Album {{.AlbumID}}{{end}}</p>
-    <p class="job-artist">{{.Artist}}{{with .ServedBy}} · <span class="job-source">via {{sourceName .}}</span>{{end}}</p>
-    {{if eq .Status "downloading"}}
-    <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.Percent}}"><span style="width: {{.Percent}}%"></span></div>
-    <p class="job-status">Downloading · {{.Percent}}%</p>
-    {{else if eq .Status "importing"}}
-    <div class="progress indeterminate" role="progressbar" aria-label="Importing"><span></span></div>
-    <p class="job-status">Importing into the library…</p>
-    {{else if eq .Status "done"}}
-    <p class="job-status ok">✓ Done{{with .Reason}} · {{.}}{{end}}</p>
-    {{else if eq .Status "failed"}}
-    <p class="job-status error">Failed: {{.Reason}}</p>
-    {{else if eq .Status "queued"}}
-    <p class="job-status">Queued · {{ago .CreatedAt}}</p>
-    {{else}}
-    <p class="job-status muted">{{statusName .Status}} · {{ago .UpdatedAt}}</p>
-    {{end}}
+    <p class="job-name" title="{{if .Artist}}{{.Artist}} – {{end}}{{.Title}}">{{if .Artist}}<span class="job-artist">{{.Artist}}</span> – {{end}}<span class="job-title">{{if .Title}}{{.Title}}{{else}}Album {{.AlbumID}}{{end}}</span></p>
+    <p class="job-meta">{{template "job-pill" .}}{{with .ServedBy}}<span class="job-source">via {{sourceName .}}</span>{{end}}<span class="job-when">{{if eq .Status "queued"}}{{ago .CreatedAt}}{{else}}{{ago .UpdatedAt}}{{end}}</span></p>
+    {{if eq .Status "downloading"}}<div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.Percent}}"><span style="width: {{.Percent}}%"></span></div>
+    {{else if eq .Status "importing"}}<div class="progress indeterminate" role="progressbar" aria-label="Importing"><span></span></div>
+    {{else if eq .Status "failed"}}{{with .Reason}}<p class="job-reason">{{shortReason .}}</p>
+    {{if moreReason .}}<details class="job-details"><summary>details</summary><pre>{{.}}</pre></details>{{end}}{{end}}
+    {{else if eq .Status "done"}}{{with .Reason}}<p class="job-note">{{.}}</p>{{end}}{{end}}
   </div>
-  {{if eq .Status "queued"}}<button type="button" class="btn ghost small" hx-post="/jobs/{{.ID}}/cancel" hx-target="#queue" hx-swap="outerHTML" aria-label="Cancel {{.Title}}">Cancel</button>{{end}}
-  {{if eq .Status "failed"}}<button type="button" class="btn ghost small" hx-post="/jobs/{{.ID}}/retry-import" hx-target="#queue" hx-swap="outerHTML" aria-label="Retry import of {{.Title}}">Retry import</button>{{end}}
+  {{if or (eq .Status "queued") (eq .Status "failed")}}<div class="job-actions">
+    {{if eq .Status "queued"}}<button type="button" class="btn ghost small" hx-post="/jobs/{{.ID}}/cancel" hx-target="#queue" hx-swap="outerHTML" aria-label="Cancel {{.Title}}">Cancel</button>{{end}}
+    {{if eq .Status "failed"}}<button type="button" class="btn ghost small" hx-post="/jobs/{{.ID}}/retry-import" hx-target="#queue" hx-swap="outerHTML" aria-label="Retry import of {{.Title}}">Retry import</button>{{end}}
+  </div>{{end}}
 </li>{{end}}
+
+{{define "job-pill"}}{{if eq .Status "downloading"}}<span class="status-pill downloading">Downloading {{.Percent}}%</span>
+{{else if eq .Status "importing"}}<span class="status-pill importing">Importing</span>
+{{else if eq .Status "done"}}<span class="status-pill done">✓ Done</span>
+{{else if eq .Status "failed"}}<span class="status-pill failed">Failed</span>
+{{else}}<span class="status-pill {{.Status}}">{{statusName .Status}}</span>{{end}}{{end}}

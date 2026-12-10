@@ -7,7 +7,9 @@ package web
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -30,8 +32,43 @@ var templateFS embed.FS
 //go:embed static
 var staticFS embed.FS
 
-// queueLimit is how many recent jobs the queue shows.
-const queueLimit = 30
+// assetVersions maps each static file to a short hash of its content. Pages
+// link /static/<name>?v=<hash>, so a new build changes every URL whose file
+// changed and a browser or home-screen app never keeps a stale script or
+// stylesheet.
+var assetVersions = func() map[string]string {
+	out := map[string]string{}
+	err := fs.WalkDir(staticFS, "static", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := staticFS.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(b)
+		out[strings.TrimPrefix(path, "static/")] = hex.EncodeToString(sum[:])[:12]
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	return out
+}()
+
+// asset is the versioned URL of a static file.
+func asset(name string) string {
+	if v, ok := assetVersions[name]; ok {
+		return "/static/" + name + "?v=" + v
+	}
+	return "/static/" + name
+}
+
+// queueLimit is how many recent jobs the queue reads.
+const queueLimit = 60
+
+// recentLimit is how many finished jobs the queue's Recent section shows.
+const recentLimit = 20
 
 // maxFormBytes bounds a form post; the UI only posts a few short fields.
 const maxFormBytes = 16 << 10
@@ -69,6 +106,10 @@ func NewServer(svc *crate.Service, token string, debug bool) *Server {
 		"originName":  originName,
 		"inboxCard":   func(it store.InboxItem) inboxCardData { return inboxCardData{InboxItem: it} },
 		"inboxBadges": func(n int, oob bool) badgeData { return badgeData{N: n, OOB: oob} },
+		"shortReason": shortReason,
+		"moreReason":  moreReason,
+		"jobIDs":      jobIDs,
+		"asset":       asset,
 		// sourceProblems feeds the source-health banner on every full page.
 		"sourceProblems": svc.SourceProblems,
 	}).ParseFS(templateFS, "templates/*.html"))
@@ -101,6 +142,10 @@ func (s *Server) Handler(next http.Handler) http.Handler {
 	mux.Handle("GET /search", protect(s.requireSession(s.handleSearch)))
 	mux.Handle("POST /get", protect(s.requireSession(s.handleGet)))
 	mux.Handle("GET /queue", protect(s.requireSession(s.handleQueue)))
+	mux.Handle("GET /queue/active", protect(s.requireSession(s.handleQueueActive)))
+	mux.Handle("POST /queue/clear", protect(s.requireSession(s.handleQueueClear)))
+	mux.Handle("POST /queue/show-all", protect(s.requireSession(s.handleQueueShowAll)))
+	mux.Handle("POST /sources/refresh", protect(s.requireSession(s.handleSourcesRefresh)))
 	mux.Handle("POST /jobs/{id}/cancel", protect(s.requireSession(s.handleCancel)))
 	mux.Handle("POST /jobs/{id}/retry-import", protect(s.requireSession(s.handleRetryImport)))
 	mux.Handle("GET /inbox", protect(s.requireSession(s.handleInbox)))
@@ -114,7 +159,7 @@ func (s *Server) Handler(next http.Handler) http.Handler {
 
 	// Static files, the manifest and icons are open: iOS fetches the
 	// home-screen icon without cookies.
-	mux.Handle("GET /static/", http.StripPrefix("/static/", cacheFor(time.Hour, files)))
+	mux.Handle("GET /static/", http.StripPrefix("/static/", staticCache(files)))
 	mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
 	mux.HandleFunc("GET /icons/{name}", s.handleIcon)
 	mux.HandleFunc("GET /apple-touch-icon.png", func(w http.ResponseWriter, r *http.Request) {
@@ -139,10 +184,22 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-func cacheFor(d time.Duration, next http.Handler) http.Handler {
+// staticCache lets a browser keep a static file for good when the URL
+// carries its current version (?v=, see asset), and makes it revalidate
+// otherwise. The ETag is the content hash, so a revalidation is a 304.
+func staticCache(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "public, max-age="+strconv.Itoa(int(d/time.Second)))
-		w.Header().Set("X-Content-Type-Options", "nosniff")
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		v, known := assetVersions[r.URL.Path]
+		if known {
+			h.Set("ETag", `"`+v+`"`)
+		}
+		if known && r.URL.Query().Get("v") == v {
+			h.Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			h.Set("Cache-Control", "no-cache")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -174,7 +231,7 @@ type pageData struct {
 	PushKey string
 	// Skeletons is how many placeholder cards the loading state shows.
 	Skeletons []int
-	// Tab is the section shown first on a phone: search, queue or inbox.
+	// Tab is the view shown: search, inbox, queue or ask.
 	Tab   string
 	Inbox inboxData
 	// Ask shows the Ask tab.
@@ -192,13 +249,20 @@ type resultsData struct {
 	Error  string
 }
 
-// queueData is the queue fragment.
+// queueData is the queue fragment, in sections: Active (queued,
+// downloading, importing), Failed, and Recent (done or canceled, newest
+// first, at most recentLimit).
 type queueData struct {
-	Jobs   []store.Job
-	Active int
-	Poll   string
-	Error  string
-	// OOB adds the tab badge as an out-of-band swap, for fragment responses.
+	Active []store.Job
+	Failed []store.Job
+	Recent []store.Job
+	// Cleared is how many finished jobs "Clear finished" hides.
+	Cleared int
+	// Poll is the Active section's refresh interval, empty with nothing
+	// active.
+	Poll  string
+	Error string
+	// OOB adds the nav badge as an out-of-band swap, for fragment responses.
 	OOB bool
 }
 
@@ -229,13 +293,25 @@ type getData struct {
 	Error   string
 }
 
+// page is the whole page, opened on tab.
+func (s *Server) page(r *http.Request, tab string) pageData {
+	return pageData{Queue: s.queue(clearedAt(r)), LoggedIn: s.token != "", Skeletons: make([]int, 12),
+		Tab: tab, Inbox: s.inbox(), PushKey: s.pushKey(), Ask: s.ask != nil}
+}
+
+// fullPage reports whether a GET wants the whole page rather than an htmx
+// fragment: a reload, a plain link, or htmx restoring a missed history entry.
+func fullPage(r *http.Request) bool {
+	return r.Header.Get("HX-Request") == "" || r.Header.Get("HX-History-Restore-Request") != ""
+}
+
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, r, strings.TrimSpace(r.URL.Query().Get("q")))
 }
 
 func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, query string) {
-	data := pageData{Query: query, Queue: s.queue(), LoggedIn: s.token != "", Skeletons: make([]int, 6),
-		Tab: "search", Inbox: s.inbox(), PushKey: s.pushKey(), Ask: s.ask != nil}
+	data := s.page(r, "search")
+	data.Query = query
 	if query != "" {
 		data.Searched = true
 		data.Results = s.search(query)
@@ -247,7 +323,7 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, query string
 // reload of a pushed URL, or no JavaScript) with the whole page.
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	if r.Header.Get("HX-Request") == "" || r.Header.Get("HX-History-Restore-Request") != "" {
+	if fullPage(r) {
 		s.renderPage(w, r, query)
 		return
 	}
@@ -319,33 +395,157 @@ func (s *Server) activeJobs() map[string]string {
 	return active
 }
 
-func (s *Server) queue() queueData {
+// queue reads the jobs into the queue's sections. Finished jobs last
+// changed at or before cleared are left out and counted in Cleared.
+func (s *Server) queue(cleared time.Time) queueData {
 	jobs, err := s.crate.Jobs(queueLimit)
 	if err != nil {
 		fmt.Printf("[web] %v\n", err)
 		return queueData{Error: "Couldn't read the queue."}
 	}
-	data := queueData{Jobs: jobs}
+	var data queueData
 	for _, j := range jobs {
-		if j.Active() {
-			data.Active++
+		switch {
+		case j.Active():
+			data.Active = append(data.Active, j)
+		case !cleared.IsZero() && !j.UpdatedAt.After(cleared):
+			data.Cleared++
+		case j.Status == store.StatusFailed:
+			data.Failed = append(data.Failed, j)
+		case len(data.Recent) < recentLimit:
+			data.Recent = append(data.Recent, j)
 		}
 	}
-	if data.Active > 0 {
+	if len(data.Active) > 0 {
 		data.Poll = pollInterval
 	}
 	return data
 }
 
+// handleQueue answers htmx with the queue fragment and anyone else with
+// the whole page, opened on the queue.
 func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
-	s.renderQueue(w)
+	if fullPage(r) {
+		s.render(w, http.StatusOK, "page", s.page(r, "queue"))
+		return
+	}
+	s.renderQueue(w, clearedAt(r))
 }
 
-// renderQueue writes the queue fragment with the tab badge alongside.
-func (s *Server) renderQueue(w http.ResponseWriter) {
-	data := s.queue()
+// renderQueue writes the queue fragment with the nav badge alongside.
+func (s *Server) renderQueue(w http.ResponseWriter, cleared time.Time) {
+	data := s.queue(cleared)
 	data.OOB = true
 	s.render(w, http.StatusOK, "queue", data)
+}
+
+// handleQueueActive answers the Active section's poll. ids is the active
+// job ids the page shows; when the set has changed (a job finished or was
+// added) HX-Trigger makes the whole queue refresh, so the finished job
+// moves to Failed or Recent. Polling only this section leaves an open
+// "details" on a failed job alone.
+func (s *Server) handleQueueActive(w http.ResponseWriter, r *http.Request) {
+	data := s.queue(clearedAt(r))
+	data.OOB = true
+	if r.URL.Query().Get("ids") != jobIDs(data.Active) {
+		w.Header().Set("HX-Trigger", "queue-changed")
+	}
+	s.render(w, http.StatusOK, "queue-active-oob", data)
+}
+
+// clearedCookie holds when "Clear finished" was last pressed, in Unix
+// milliseconds. It only filters the view; no job is deleted.
+const clearedCookie = "crate_queue_cleared"
+
+// clearedAt reads the "Clear finished" time, zero if never pressed.
+func clearedAt(r *http.Request) time.Time {
+	c, err := r.Cookie(clearedCookie)
+	if err != nil {
+		return time.Time{}
+	}
+	ms, err := strconv.ParseInt(c.Value, 10, 64)
+	if err != nil || ms <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
+}
+
+// handleQueueClear hides every finished job from the queue view, for this
+// browser, and answers with the queue.
+func (s *Server) handleQueueClear(w http.ResponseWriter, r *http.Request) {
+	now := s.now()
+	http.SetCookie(w, &http.Cookie{
+		Name:     clearedCookie,
+		Value:    strconv.FormatInt(now.UnixMilli(), 10),
+		Path:     "/",
+		MaxAge:   int(sessionTTL / time.Second),
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	s.renderQueue(w, now)
+}
+
+// handleQueueShowAll undoes "Clear finished".
+func (s *Server) handleQueueShowAll(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     clearedCookie,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	s.renderQueue(w, time.Time{})
+}
+
+// handleSourcesRefresh checks every source now and answers with the
+// source-health banner, empty when all is well.
+func (s *Server) handleSourcesRefresh(w http.ResponseWriter, r *http.Request) {
+	s.crate.CheckSources(r.Context())
+	s.render(w, http.StatusOK, "source-banner", s.crate.SourceProblems())
+}
+
+// jobIDs lists job ids as "3,2,1", for the Active section's poll.
+func jobIDs(jobs []store.Job) string {
+	ids := make([]string, len(jobs))
+	for i, j := range jobs {
+		ids[i] = strconv.FormatInt(j.ID, 10)
+	}
+	return strings.Join(ids, ",")
+}
+
+// shortReasonLen bounds the one-line failure summary.
+const shortReasonLen = 140
+
+// shortReason is the first sentence of a failure reason, for the one line
+// a failed queue row shows; the full text sits under "details".
+func shortReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if i := strings.IndexByte(reason, '\n'); i >= 0 {
+		reason = strings.TrimSpace(reason[:i])
+	}
+	for i := 0; i+1 < len(reason); i++ {
+		if reason[i] == '.' && reason[i+1] == ' ' {
+			reason = reason[:i+1]
+			break
+		}
+	}
+	if r := []rune(reason); len(r) > shortReasonLen {
+		reason = strings.TrimSpace(string(r[:shortReasonLen-1])) + "…"
+	}
+	return reason
+}
+
+// detailsMin is how long a reason may be before its row offers "details"
+// even when it is a single sentence: the line is cut with an ellipsis.
+const detailsMin = 60
+
+// moreReason reports whether a failed row should offer the full reason.
+func moreReason(reason string) bool {
+	reason = strings.TrimSpace(reason)
+	return shortReason(reason) != reason || len([]rune(reason)) > detailsMin
 }
 
 // handleGet queues an album and answers with the card's new button. The
@@ -384,7 +584,7 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.crate.Cancel(id); err != nil {
 		fmt.Printf("[web] Cancel failed: %v\n", err)
 	}
-	s.renderQueue(w)
+	s.renderQueue(w, clearedAt(r))
 }
 
 // handleRetryImport re-runs a failed job's import and answers with the
@@ -399,7 +599,7 @@ func (s *Server) handleRetryImport(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.crate.RetryImport(id); err != nil {
 		fmt.Printf("[web] Retry import failed: %v\n", err)
 	}
-	s.renderQueue(w)
+	s.renderQueue(w, clearedAt(r))
 }
 
 func (s *Server) handleIcon(w http.ResponseWriter, r *http.Request) {

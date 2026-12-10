@@ -205,7 +205,7 @@ func TestQueueRendersEachStatus(t *testing.T) {
 
 	rec := e.do(htmx(httptest.NewRequest("GET", "/queue", nil)))
 	body := rec.Body.String()
-	mustContain(t, body, "Nothing yet")
+	mustContain(t, body, "Nothing downloading")
 	if strings.Contains(body, "every 3s") {
 		t.Error("an empty queue polls")
 	}
@@ -233,12 +233,12 @@ func TestQueueRendersEachStatus(t *testing.T) {
 	mustContain(t, body,
 		"every 3s",
 		`src="https://cdn.example/Done%20Album.jpg"`,
-		"✓ Done",
-		"Failed: Download failed: rip said no",
-		"Canceled",
-		"Importing into the library",
-		`style="width: 42%"`, "Downloading · 42%",
-		"Queued · ",
+		`class="status-pill done">✓ Done<`,
+		`class="status-pill failed">Failed<`, `class="job-reason">Download failed: rip said no<`,
+		`class="status-pill canceled">Canceled<`,
+		`class="status-pill importing">Importing<`,
+		`style="width: 42%"`, `class="status-pill downloading">Downloading 42%<`,
+		`class="status-pill queued">Queued<`,
 		`hx-post="/jobs/6/cancel"`,
 		`id="queue-count" class="count" hx-swap-oob="true">3<`)
 	if n := strings.Count(body, "/cancel"); n != 1 {
