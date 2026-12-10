@@ -44,9 +44,12 @@ RUN chmod +x /app/entrypoint.sh
 # Expose staging directory
 VOLUME ["/data/staging"]
 
+# Crate API and web UI
+EXPOSE 8080
+
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD ps aux | grep tlmsc-bot | grep -v grep || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"
 
 # Set entrypoint and command
 ENTRYPOINT ["/app/entrypoint.sh"]
