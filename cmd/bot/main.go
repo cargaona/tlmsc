@@ -17,6 +17,7 @@ import (
 	"tlmsc/internal/cover"
 	"tlmsc/internal/crate"
 	"tlmsc/internal/download"
+	"tlmsc/internal/listenbrainz"
 	"tlmsc/internal/mcpserver"
 	"tlmsc/internal/navidrome"
 	"tlmsc/internal/store"
@@ -112,6 +113,9 @@ func main() {
 		}
 	}()
 
+	// The ListenBrainz inbox, if configured.
+	startInbox(ctx, &wg, cfg, svc)
+
 	// Start the HTTP API
 	if cfg.CrateToken == "" {
 		fmt.Println("[crate] CRATE_TOKEN not set: API, MCP and web UI are unauthenticated")
@@ -199,4 +203,25 @@ func startTelegram(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, 
 		}
 	}()
 	return tgBot
+}
+
+// startInbox runs the scheduler that fills the inbox from ListenBrainz. An
+// empty LISTENBRAINZ_USER turns the feature off.
+func startInbox(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, svc *crate.Service) {
+	if cfg.ListenBrainzUser == "" {
+		fmt.Println("[inbox] LISTENBRAINZ_USER not set: ListenBrainz inbox disabled")
+		return
+	}
+	lb := listenbrainz.NewClient("", cfg.ListenBrainzToken)
+	runner := crate.NewInboxRunner(svc, crate.InboxOptions{
+		Feeds:      crate.ListenBrainzFeeds(lb, cfg.ListenBrainzUser, cfg.ListenBrainzFollow),
+		AutoPerDay: cfg.ListenBrainzAutoPerDay,
+	})
+	fmt.Printf("[inbox] ListenBrainz inbox for %s, following %v, up to %d auto request(s) a day\n",
+		cfg.ListenBrainzUser, cfg.ListenBrainzFollow, cfg.ListenBrainzAutoPerDay)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		runner.Run(ctx)
+	}()
 }
