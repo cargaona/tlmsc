@@ -37,6 +37,18 @@ type Config struct {
 	// ListenBrainzAutoPerDay caps fresh releases requested without asking,
 	// per rolling 24 hours; 0 turns that off.
 	ListenBrainzAutoPerDay int
+
+	// Web Push is on only when all three VAPID settings are set. Keys are
+	// base64url raw P-256 (see `bot -gen-vapid`); the subject is a
+	// mailto: or https: URL push services can reach the operator at.
+	VAPIDPublicKey  string
+	VAPIDPrivateKey string
+	VAPIDSubject    string
+}
+
+// PushEnabled reports whether every VAPID setting is present.
+func (c *Config) PushEnabled() bool {
+	return c.VAPIDPublicKey != "" && c.VAPIDPrivateKey != "" && c.VAPIDSubject != ""
 }
 
 func LoadFromEnv() *Config {
@@ -60,6 +72,10 @@ func LoadFromEnv() *Config {
 		ListenBrainzToken:      getEnv("LISTENBRAINZ_TOKEN", ""),
 		ListenBrainzFollow:     sources(getEnv("LISTENBRAINZ_FOLLOW", "contre95")),
 		ListenBrainzAutoPerDay: nonNegativeInt(getEnv("LISTENBRAINZ_AUTO_PER_DAY", "5"), 5),
+
+		VAPIDPublicKey:  strings.TrimSpace(getEnv("VAPID_PUBLIC_KEY", "")),
+		VAPIDPrivateKey: strings.TrimSpace(getEnv("VAPID_PRIVATE_KEY", "")),
+		VAPIDSubject:    strings.TrimSpace(getEnv("VAPID_SUBJECT", "")),
 	}
 
 	return cfg

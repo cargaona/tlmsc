@@ -279,3 +279,7 @@ body[data-tab="inbox"] .results-wrap, body[data-tab="inbox"] .queue-panel { disp
 .inbox-actions .btn, .inbox-actions .pill { flex: 1; min-width: 0; padding: 0 8px; font-size: 18px; }
 .inbox-actions .pill { font-size: 13px; }
 .inbox-card .get-error { margin-top: 6px; }
+
+/* Notifications toggle */
+.panel-actions { display: flex; align-items: center; gap: 8px; }
+.push-hint { color: var(--muted); font-size: 14px; margin: 0 0 8px; }
