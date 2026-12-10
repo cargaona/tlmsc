@@ -46,6 +46,12 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
+// RequireToken wraps h in the same bearer auth as /api/*, for routes served
+// outside this package (the MCP endpoint).
+func (s *Server) RequireToken(h http.Handler) http.Handler {
+	return s.requireToken(h)
+}
+
 // requireToken checks the bearer token when one is configured. Both sides
 // are hashed first so the comparison takes the same time whatever the
 // length of the guess.

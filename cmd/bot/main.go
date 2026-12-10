@@ -17,6 +17,7 @@ import (
 	"tlmsc/internal/cover"
 	"tlmsc/internal/crate"
 	"tlmsc/internal/download"
+	"tlmsc/internal/mcpserver"
 	"tlmsc/internal/navidrome"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
@@ -112,9 +113,13 @@ func main() {
 	if cfg.CrateToken == "" {
 		fmt.Println("[crate] CRATE_TOKEN not set: API is unauthenticated")
 	}
+	apiServer := api.NewServer(svc, cfg.CrateToken)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", apiServer.RequireToken(mcpserver.NewHandler(svc)))
+	mux.Handle("/", apiServer.Handler())
 	server := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           api.NewServer(svc, cfg.CrateToken).Handler(),
+		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	wg.Add(1)

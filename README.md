@@ -13,6 +13,7 @@ A lightweight Go service ("Crate") that searches for albums on Qobuz and Deezer,
 - 🔐 **Environment-Based Config** - Credentials via env vars (no hardcoding)
 - 🗄️ **Persistent Jobs** - Requests live in SQLite; interrupted jobs resume on restart
 - 🌐 **JSON API** - Search, request, list and cancel jobs over HTTP (see [API](#api))
+- 🤖 **MCP** - The same tools for agents at `/mcp` (see [Use from agents](#use-from-agents))
 - 📚 **Navidrome** - Marks albums already in the library, and asks Navidrome to rescan after each import
 
 ## Architecture
@@ -141,7 +142,7 @@ TELEGRAM_ALLOWED_IDS=123456789
 # Crate (defaults shown)
 CRATE_DB_PATH=/data/crate/crate.db   # SQLite job store; put it on a persistent volume
 CRATE_ADDR=:8080                     # HTTP API listen address
-CRATE_TOKEN=                         # if set, /api/* requires "Authorization: Bearer <token>";
+CRATE_TOKEN=                         # if set, /api/* and /mcp require "Authorization: Bearer <token>";
                                      # if empty the API is open (a warning is logged)
 
 # Navidrome (optional). All three must be set, otherwise the library check
@@ -164,7 +165,7 @@ DEBUG=false
 ## API
 
 JSON over HTTP on `CRATE_ADDR`. When `CRATE_TOKEN` is set, every `/api/*`
-route needs `Authorization: Bearer <token>`; `/healthz` is always open and
+route (and `/mcp`) needs `Authorization: Bearer <token>`; `/healthz` is always open and
 touches neither rip nor Navidrome, so it is safe as a liveness probe.
 
 | Method | Path | Body / query | Result |
@@ -215,6 +216,49 @@ For k8s deployment, the container needs volume mounts for:
 
 The beets music library must be mounted at the same path as on the host so `beet` works identically inside and outside the container. See the manifests in `kube-server/manifests/namespaces/tlmsc/` for a working example.
 
+
+## Use from agents
+
+`/mcp` serves the same tool layer as MCP over Streamable HTTP (stateless:
+every POST stands alone, so a pod restart never breaks a client). It sits
+behind the same `CRATE_TOKEN` bearer auth as `/api/*`.
+
+| Tool | Arguments | Returns |
+|------|-----------|---------|
+| `search_release` | `query` | up to 10 `albums` (`source`, `album_id`, `artist`, `title`, `year`, `tracks`, `cover_url`, `in_library`) and `warnings` |
+| `request_download` | `source`, `album_id` | the job |
+| `list_jobs` | | the 20 most recent jobs: `job_id`, `status`, `percent`, `reason`, ... |
+| `cancel_job` | `job_id` | the canceled job; an error if it does not exist or already started |
+| `library_has` | `artist`, `album` | `{"in_library": true}` |
+
+Claude Code:
+
+```bash
+claude mcp add --transport http crate https://crate.charlei.lat/mcp --header "Authorization: Bearer $CRATE_TOKEN"
+```
+
+OpenCode (`opencode.json` / `opencode.jsonc`; `{env:CRATE_TOKEN}` is read from
+the environment):
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "crate": {
+        "type": "remote",
+        "url": "https://crate.charlei.lat/mcp",
+        "headers": { "Authorization": "Bearer {env:CRATE_TOKEN}" }
+      }
+    }
+  }
+}
+```
+
+Older OpenCode releases put the server directly under `mcp` (`"mcp": {"crate": {...}}`)
+instead of `mcp.servers`; use whichever your version's docs show.
+
+From inside the cluster, use `http://crate.tlmsc:8080/mcp` with the same header.
 
 ## Development
 
