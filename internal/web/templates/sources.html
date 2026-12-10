@@ -1,0 +1,3 @@
+{{define "source-banner"}}{{if .}}<div class="source-banner" role="status">
+  {{range .}}<p class="source-problem {{.Status}}"><strong>{{if eq .Status "down"}}Down{{else}}Degraded{{end}}:</strong> {{.Message}}{{if .Details}} <span class="muted">{{.Details}}</span>{{end}}</p>
+  {{end}}</div>{{end}}{{end}}

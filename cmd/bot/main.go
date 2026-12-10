@@ -18,6 +18,7 @@ import (
 	"tlmsc/internal/cover"
 	"tlmsc/internal/crate"
 	"tlmsc/internal/download"
+	"tlmsc/internal/health"
 	"tlmsc/internal/listenbrainz"
 	"tlmsc/internal/mcpserver"
 	"tlmsc/internal/navidrome"
@@ -80,6 +81,7 @@ func main() {
 
 	downloadWorker := download.NewWorker(streamripClient, cfg.QobuzConfigured, cfg.DebugMode)
 	importer := beets.NewImporter(cfg.StagingPath, cfg.DebugMode)
+	checker := sourceHealth(cfg, library)
 
 	svc := crate.NewService(jobStore, crate.Deps{
 		Sources:  cfg.Sources,
@@ -92,7 +94,11 @@ func main() {
 		HasAlbum: library.HasAlbum,
 		Rescan:   library.StartScan,
 		Soulseek: soulseekFetch(cfg),
+		Health:   checker,
 	}, cfg.DebugMode)
+	// A source going down or degraded is pushed (once per outage, when push
+	// is on); coming back re-arms it.
+	checker.Notify(svc.NotifySourceDown, svc.NotifySourceUp)
 
 	pusher := startPush(cfg, jobStore, svc)
 
@@ -124,6 +130,13 @@ func main() {
 		if err := svc.Run(ctx); err != nil && err != context.Canceled {
 			fmt.Printf("[crate] Worker error: %v\n", err)
 		}
+	}()
+
+	// Source health: first round after ~10 s, then hourly.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		checker.Run(ctx)
 	}()
 
 	// The ListenBrainz inbox, if configured.
@@ -277,4 +290,30 @@ func printVAPIDKeys() {
 		os.Exit(1)
 	}
 	fmt.Printf("VAPID_PUBLIC_KEY=%s\nVAPID_PRIVATE_KEY=%s\n", pub, priv)
+}
+
+// ripDeezerQuality is the Deezer quality rip downloads at: streamrip's
+// default config has [deezer] quality = 2 (FLAC), and the entrypoint leaves
+// it alone. The Deezer check calls an account that cannot stream it degraded.
+const ripDeezerQuality = 2
+
+// sourceHealth builds the checks for whatever is configured: the Deezer ARL,
+// slskd and Navidrome.
+func sourceHealth(cfg *config.Config, library *navidrome.Client) *health.Checker {
+	client := &http.Client{Timeout: 15 * time.Second}
+	var checks []health.Check
+	if cfg.DeezerARL != "" {
+		checks = append(checks, health.DeezerCheck(cfg.DeezerARL, ripDeezerQuality, client))
+	} else {
+		fmt.Println("[health] DEEZER_ARL not set: Deezer login not checked")
+	}
+	// slskd is checked when it is a download source, under the same
+	// condition as soulseekFetch.
+	if cfg.SlskdURL != "" && cfg.SlskdAPIKey != "" && cfg.SlskdDownloadsPath != "" {
+		checks = append(checks, health.SlskdCheck(cfg.SlskdURL, cfg.SlskdAPIKey, client))
+	}
+	if library.Enabled() {
+		checks = append(checks, health.NavidromeCheck(cfg.NavidromeUser, library.Ping))
+	}
+	return health.NewChecker(checks...)
 }

@@ -62,6 +62,11 @@ type Config struct {
 	VAPIDPublicKey  string
 	VAPIDPrivateKey string
 	VAPIDSubject    string
+
+	// DeezerARL is the arl cookie rip logs in to Deezer with (the
+	// entrypoint writes it into streamrip's config); the source-health
+	// check reads it too. Secret: never log it.
+	DeezerARL string
 }
 
 // PushEnabled reports whether every VAPID setting is present.
@@ -101,6 +106,7 @@ func LoadFromEnv() *Config {
 		VAPIDPublicKey:  strings.TrimSpace(getEnv("VAPID_PUBLIC_KEY", "")),
 		VAPIDPrivateKey: strings.TrimSpace(getEnv("VAPID_PRIVATE_KEY", "")),
 		VAPIDSubject:    strings.TrimSpace(getEnv("VAPID_SUBJECT", "")),
+		DeezerARL:       getEnv("DEEZER_ARL", ""),
 	}
 
 	return cfg

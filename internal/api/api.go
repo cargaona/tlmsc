@@ -41,6 +41,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/inbox", s.handleInbox)
 	api.HandleFunc("POST /api/inbox/{id}/accept", s.handleInboxAccept)
 	api.HandleFunc("POST /api/inbox/{id}/dismiss", s.handleInboxDismiss)
+	api.HandleFunc("GET /api/sources", s.handleSources)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
