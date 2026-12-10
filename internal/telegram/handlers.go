@@ -11,32 +11,47 @@ import (
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"tlmsc/internal/beets"
 	"tlmsc/internal/cover"
-	"tlmsc/internal/download"
+	"tlmsc/internal/crate"
+	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 )
 
 type Handlers struct {
-	bot              *Bot
-	client           *streamrip.Client
-	queue            *download.Queue
-	stagingPath      string
-	sources          []string
-	debug            bool
-	lastProgressEdit map[string]time.Time
-	progressMu       sync.Mutex
+	bot         *Bot
+	crate       *crate.Service
+	stagingPath string
+	debug       bool
+
+	// jobMsgs maps a crate job to the status message tracking it, for jobs
+	// requested from Telegram. Jobs requested elsewhere have no entry and are
+	// not reported here.
+	jobsMu           sync.Mutex
+	jobMsgs          map[int64]jobMessage
+	lastProgressEdit map[int64]time.Time
 }
 
-func NewHandlers(bot *Bot, client *streamrip.Client, queue *download.Queue, stagingPath string, sources []string, debug bool) *Handlers {
-	return &Handlers{
+// jobMessage is where a job's status message lives. The topic has to travel
+// with the job: the worker reports progress from another goroutine, long
+// after the update that started it is gone, and without the thread id its
+// edits would be aimed at the wrong place.
+type jobMessage struct {
+	Target    Target
+	MessageID int
+}
+
+func NewHandlers(bot *Bot, svc *crate.Service, stagingPath string, debug bool) *Handlers {
+	h := &Handlers{
 		bot:              bot,
-		client:           client,
-		queue:            queue,
+		crate:            svc,
 		stagingPath:      stagingPath,
-		sources:          sources,
 		debug:            debug,
-		lastProgressEdit: make(map[string]time.Time),
+		jobMsgs:          make(map[int64]jobMessage),
+		lastProgressEdit: make(map[int64]time.Time),
 	}
+	svc.Subscribe(h.OnJob)
+	return h
 }
 
 // escapeMarkdownV2 escapes special characters for Telegram MarkdownV2 format
@@ -102,12 +117,17 @@ func buildCarouselCaption(result *albumResult) string {
 	if result.Album.Year > 0 {
 		yearStr = fmt.Sprintf(" \\(%d\\)", result.Album.Year)
 	}
-	return fmt.Sprintf("*%s* \\- %s%s\n%s %s",
+	var libraryStr string
+	if result.InLibrary {
+		libraryStr = "\n📚 Already in the library"
+	}
+	return fmt.Sprintf("*%s* \\- %s%s\n%s %s%s",
 		escapeMarkdownV2(result.Album.Artist),
 		escapeMarkdownV2(result.Album.Title),
 		yearStr,
 		sourceEmoji(result.Source),
 		escapeMarkdownV2(strings.ToUpper(result.Source[:1])+result.Source[1:]),
+		libraryStr,
 	)
 }
 
@@ -280,34 +300,29 @@ func (h *Handlers) HandleSearch(update *Update) error {
 	// Show typing indicator while searching
 	h.bot.SendChatAction(t, tgbotapi.ChatTyping)
 
-	// Search on all sources
+	// Search on all sources, through the same tool layer as the API
+	result := h.crate.Search(query)
+
 	var allAlbums []albumResult
+	for _, c := range result.Candidates {
+		allAlbums = append(allAlbums, albumResult{
+			Album: streamrip.Album{
+				ID:         c.AlbumID,
+				Title:      c.Title,
+				Artist:     c.Artist,
+				Year:       c.Year,
+				Source:     c.Source,
+				CoverURL:   c.CoverURL,
+				TrackCount: c.TrackCount,
+			},
+			Source:    c.Source,
+			InLibrary: c.InLibrary,
+		})
+	}
+
 	var authNotes []string
-	for _, source := range h.sources {
-		albums, err := h.client.Search(query, source)
-		if err != nil {
-			if h.debug {
-				fmt.Printf("[handlers] Search failed for %s: %v\n", source, err)
-			}
-			if streamrip.AuthFailure(err.Error()) {
-				authNotes = append(authNotes, "⚠️ "+escapeMarkdownV2(streamrip.AuthFailureMessage(source)))
-			}
-			continue
-		}
-
-		for _, album := range albums {
-			if len(allAlbums) >= maxResults {
-				break
-			}
-			allAlbums = append(allAlbums, albumResult{
-				Album:  album,
-				Source: source,
-			})
-		}
-
-		if len(allAlbums) >= maxResults {
-			break
-		}
+	for _, w := range result.Warnings {
+		authNotes = append(authNotes, "⚠️ "+escapeMarkdownV2(w))
 	}
 
 	// A dead provider login is the admin's to fix: say so plainly instead of
@@ -347,19 +362,44 @@ func (h *Handlers) HandleSearch(update *Update) error {
 	return nil
 }
 
-// HandleQueue shows the current download queue status
+// HandleQueue shows the jobs in progress and waiting, from every client
 func (h *Handlers) HandleQueue(update *Update) error {
-	active := h.queue.GetActive()
-
-	var msg string
-	if active != nil {
-		msg = fmt.Sprintf("*Currently downloading:*\n%s - %s\n\n_Status: In Progress_",
-			active.Album.Artist, active.Album.Title)
-	} else {
-		msg = "No active downloads\\. Use /search to find albums\\."
+	jobs, err := h.crate.Jobs(100)
+	if err != nil {
+		h.bot.SendText(update.Target, "❌ Failed to read the queue", nil)
+		return err
 	}
 
-	_, err := h.bot.SendText(update.Target, msg, nil)
+	var running, waiting []string
+	for _, j := range jobs {
+		line := fmt.Sprintf("%s \\- %s", escapeMarkdownV2(j.Artist), escapeMarkdownV2(j.Title))
+		switch j.Status {
+		case store.StatusDownloading:
+			running = append(running, fmt.Sprintf("⏳ %s \\(%d%%\\)", line, j.Percent))
+		case store.StatusImporting:
+			running = append(running, "📦 "+line+" \\(importing\\)")
+		case store.StatusQueued:
+			// Newest first from the store; show the queue in the order it runs.
+			waiting = append([]string{"• " + line}, waiting...)
+		}
+	}
+
+	if len(running) == 0 && len(waiting) == 0 {
+		_, err := h.bot.SendText(update.Target, "No active downloads\\. Use /search to find albums\\.", nil)
+		return err
+	}
+
+	msg := ""
+	if len(running) > 0 {
+		msg += "*Currently downloading:*\n" + strings.Join(running, "\n")
+	}
+	if len(waiting) > 0 {
+		if msg != "" {
+			msg += "\n\n"
+		}
+		msg += "*Queued:*\n" + strings.Join(waiting, "\n")
+	}
+	_, err = h.bot.SendText(update.Target, msg, nil)
 	return err
 }
 
@@ -410,28 +450,16 @@ func (h *Handlers) HandleImport(update *Update) error {
 		fmt.Printf("[import] beet import output: %s\n", string(output))
 	}
 
+	// Let Navidrome know; a refusal is logged and otherwise ignored.
+	h.crate.Rescan()
+
 	// Clean up album directories from staging
 	// Only remove dirs where beets has moved the music files out (move: yes in beets config)
-	musicExts := []string{"*.flac", "*.mp3", "*.ogg", "*.m4a", "*.wav", "*.opus"}
 	cleaned := 0
 	skipped := 0
 	for _, d := range dirs {
 		dirPath := filepath.Join(h.stagingPath, d.Name())
-		hasMusicFiles := false
-		for _, ext := range musicExts {
-			matches, _ := filepath.Glob(filepath.Join(dirPath, "**", ext))
-			if len(matches) > 0 {
-				hasMusicFiles = true
-				break
-			}
-			// Also check top level (non-nested)
-			matches, _ = filepath.Glob(filepath.Join(dirPath, ext))
-			if len(matches) > 0 {
-				hasMusicFiles = true
-				break
-			}
-		}
-		if hasMusicFiles {
+		if beets.HasMusicFiles(dirPath) {
 			skipped++
 			if h.debug {
 				fmt.Printf("[import] Skipping cleanup of %s: still contains music files\n", dirPath)
@@ -587,10 +615,9 @@ func (h *Handlers) HandleCallback(update *Update) error {
 	}
 
 	album := selectedAlbum.Album
-	album.Source = source
 
-	// Send status message BEFORE enqueuing to avoid race condition
-	// (worker could fire "starting" callback before we have the new message ID)
+	// Send the status message BEFORE requesting, so its id is known by the
+	// time the worker reports on the job.
 	h.bot.DeleteMessage(chatID, messageID)
 	escapedArtist := escapeMarkdownV2(album.Artist)
 	escapedTitle := escapeMarkdownV2(album.Title)
@@ -601,15 +628,24 @@ func (h *Handlers) HandleCallback(update *Update) error {
 		return err
 	}
 
-	// Create and enqueue download job with the correct status message ID
-	job := &streamrip.DownloadJob{
-		ID:       newJobID(t, sentMsg.MessageID),
-		Album:    album,
-		DestPath: "/data/staging",
-		Source:   source,
-		Retries:  0,
+	// Holding jobsMu across Request makes OnJob wait until the job is mapped
+	// to its message. Request never blocks on the worker, so this cannot
+	// deadlock.
+	h.jobsMu.Lock()
+	job, err := h.crate.Request(source, albumID)
+	if err == nil {
+		h.jobMsgs[job.ID] = jobMessage{Target: t, MessageID: sentMsg.MessageID}
 	}
-	h.queue.Enqueue(job)
+	h.jobsMu.Unlock()
+	if err != nil {
+		h.bot.EditMessageText(chatID, sentMsg.MessageID, fmt.Sprintf("*%s \\- %s*\n\n❌ %s", escapedArtist, escapedTitle, escapeMarkdownV2(err.Error())))
+		h.bot.AnswerCallbackQuery(callbackID, "Could not queue the download", true)
+		return err
+	}
+	if job.Status != store.StatusQueued {
+		// Already in progress from an earlier request; show where it is now.
+		h.OnJob(*job)
+	}
 
 	h.bot.AnswerCallbackQuery(callbackID, "Download queued", false)
 	return nil
@@ -617,8 +653,9 @@ func (h *Handlers) HandleCallback(update *Update) error {
 
 // albumResult stores album info with its source
 type albumResult struct {
-	Album  streamrip.Album
-	Source string
+	Album     streamrip.Album
+	Source    string
+	InLibrary bool
 }
 
 // searchState stores carousel state for search results
@@ -658,199 +695,68 @@ func getSearchState(t Target) (*searchState, bool) {
 	return st, ok
 }
 
-// newJobID encodes where a download's status message lives.
-//
-// The topic has to travel with the job: the download worker reports progress
-// from another goroutine, long after the update that started it is gone, and
-// without the thread id its edits would be aimed at the wrong place.
-func newJobID(t Target, messageID int) string {
-	return fmt.Sprintf("%d_%d_%d", t.ChatID, t.ThreadID, messageID)
-}
-
-// parseJobID reverses newJobID.
-//
-// Strict about the field count on purpose: a mismatch means the id was built by
-// code that disagrees with this one, and guessing which field is missing would
-// aim an edit at an arbitrary message.
-func parseJobID(jobID string) (Target, int, bool) {
-	parts := strings.Split(jobID, "_")
-	if len(parts) != 3 {
-		return Target{}, 0, false
-	}
-	chatID, err := strconv.ParseInt(parts[0], 10, 64)
-	if err != nil {
-		return Target{}, 0, false
-	}
-	threadID, err := strconv.Atoi(parts[1])
-	if err != nil {
-		return Target{}, 0, false
-	}
-	messageID, err := strconv.Atoi(parts[2])
-	if err != nil {
-		return Target{}, 0, false
-	}
-	return Target{ChatID: chatID, ThreadID: threadID}, messageID, true
-}
-
-// UpdateDownloadMessage updates the Telegram message with download status
-// Throttles intermediate progress updates to 1 per 3 seconds
-func (h *Handlers) UpdateDownloadMessage(job *streamrip.DownloadJob, progress streamrip.Progress) {
-	t, messageID, ok := parseJobID(job.ID)
-	chatID := t.ChatID
+// OnJob edits a job's Telegram status message to match its new state. It
+// is subscribed to the crate service, so it runs on the worker goroutine.
+// Intermediate progress is throttled to one edit per 3 seconds.
+func (h *Handlers) OnJob(job store.Job) {
+	h.jobsMu.Lock()
+	ref, ok := h.jobMsgs[job.ID]
 	if !ok {
-		if h.debug {
-			fmt.Printf("[handlers] Invalid job ID format: %s\n", job.ID)
-		}
+		h.jobsMu.Unlock()
 		return
 	}
-
-	// Throttle intermediate progress updates (not completed/failed)
-	if progress.Status != "completed" && progress.Status != "failed" {
-		h.progressMu.Lock()
-		lastEdit, exists := h.lastProgressEdit[job.ID]
+	if job.Status == store.StatusDownloading && job.Percent > 0 {
 		now := time.Now()
-		if exists && now.Sub(lastEdit) < 3*time.Second {
-			h.progressMu.Unlock()
+		if last, seen := h.lastProgressEdit[job.ID]; seen && now.Sub(last) < 3*time.Second {
+			h.jobsMu.Unlock()
 			return
 		}
 		h.lastProgressEdit[job.ID] = now
-		h.progressMu.Unlock()
-	} else {
-		// Clean up throttle entry on terminal states
-		h.progressMu.Lock()
+	}
+	if !job.Active() {
+		delete(h.jobMsgs, job.ID)
 		delete(h.lastProgressEdit, job.ID)
-		h.progressMu.Unlock()
+	}
+	h.jobsMu.Unlock()
+
+	if job.Status == store.StatusImporting {
+		h.bot.SendChatAction(ref.Target, tgbotapi.ChatUploadDocument)
 	}
 
-	// Build the updated message text
-	escapedArtist := escapeMarkdownV2(job.Album.Artist)
-	escapedTitle := escapeMarkdownV2(job.Album.Title)
-
-	var statusEmoji string
-	var statusText string
-
-	switch progress.Status {
-	case "completed":
-		statusEmoji = "✅"
-		statusText = "Downloaded\n⏳ Importing to library\\.\\.\\."
-	case "failed":
-		statusEmoji = "❌"
-		statusText = "Download failed"
-		if progress.Reason != "" {
-			statusText += "\n" + escapeMarkdownV2(progress.Reason)
-		}
-	default:
-		// "starting", "downloading", or any other intermediate state
-		statusEmoji = "⏳"
-		statusText = "Downloading\\.\\.\\."
-	}
-
-	messageText := fmt.Sprintf("*%s \\- %s*\n\n%s %s", escapedArtist, escapedTitle, statusEmoji, statusText)
-
-	if err := h.bot.EditMessageText(chatID, messageID, messageText); err != nil {
+	if err := h.bot.EditMessageText(ref.Target.ChatID, ref.MessageID, jobStatusText(job)); err != nil {
 		if h.debug {
 			fmt.Printf("[handlers] Failed to update message: %v\n", err)
 		}
 	}
-
-	// Auto-import after successful download
-	if progress.Status == "completed" {
-		go h.autoImport(t, messageID, job)
-	}
 }
 
-// autoImport imports a recently downloaded album and updates the status message
-func (h *Handlers) autoImport(t Target, messageID int, job *streamrip.DownloadJob) {
-	chatID := t.ChatID
-	// Find the most recently modified directory in staging (the one just downloaded)
-	albumDir := h.findLatestStagingDir()
-	if albumDir == "" {
-		// Nothing to import — update message without import status
-		h.updateImportStatus(chatID, messageID, job, "✅ Downloaded")
-		return
-	}
-
-	h.bot.SendChatAction(t, tgbotapi.ChatUploadDocument)
-
-	cmd := exec.Command("beet", "import", "-q", "--quiet-fallback=asis", albumDir)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		if h.debug {
-			fmt.Printf("[import] Auto-import failed for %s: %v\nOutput: %s\n", albumDir, err, string(output))
+// jobStatusText renders a job's status message in MarkdownV2.
+func jobStatusText(job store.Job) string {
+	var status string
+	switch job.Status {
+	case store.StatusQueued:
+		status = "⏳ Queued for download"
+	case store.StatusDownloading:
+		status = "⏳ Downloading\\.\\.\\."
+		if job.Percent > 0 {
+			status += fmt.Sprintf(" %d%%", job.Percent)
 		}
-		h.updateImportStatus(chatID, messageID, job, "✅ Downloaded\n⚠️ Import failed \\— use /import to retry")
-		return
+	case store.StatusImporting:
+		status = "✅ Downloaded\n⏳ Importing to library\\.\\.\\."
+	case store.StatusDone:
+		status = "✅ Imported to library"
+		if job.Reason != "" {
+			status = "✅ " + escapeMarkdownV2(job.Reason)
+		}
+	case store.StatusFailed:
+		status = "❌ " + escapeMarkdownV2(job.Reason)
+		if job.Reason == "" {
+			status = "❌ Download failed"
+		}
+	case store.StatusCanceled:
+		status = "🚫 Canceled"
+	default:
+		status = escapeMarkdownV2(job.Status)
 	}
-
-	if h.debug {
-		fmt.Printf("[import] Auto-import output: %s\n", string(output))
-	}
-
-	// Check if beets actually imported anything
-	if strings.Contains(string(output), "No files imported") {
-		h.updateImportStatus(chatID, messageID, job, "✅ Downloaded\n⚠️ Import skipped \\— use /import to retry")
-		return
-	}
-
-	// Clean up the album directory if beets moved the files
-	h.cleanupAlbumDir(albumDir)
-
-	h.updateImportStatus(chatID, messageID, job, "✅ Imported to library")
+	return fmt.Sprintf("*%s \\- %s*\n\n%s", escapeMarkdownV2(job.Artist), escapeMarkdownV2(job.Title), status)
 }
-
-// updateImportStatus edits the download status message with final import result
-func (h *Handlers) updateImportStatus(chatID int64, messageID int, job *streamrip.DownloadJob, status string) {
-	escapedArtist := escapeMarkdownV2(job.Album.Artist)
-	escapedTitle := escapeMarkdownV2(job.Album.Title)
-	messageText := fmt.Sprintf("*%s \\- %s*\n\n%s", escapedArtist, escapedTitle, status)
-
-	if err := h.bot.EditMessageText(chatID, messageID, messageText); err != nil {
-		if h.debug {
-			fmt.Printf("[handlers] Failed to update import status: %v\n", err)
-		}
-	}
-}
-
-// findLatestStagingDir returns the most recently modified directory in staging
-func (h *Handlers) findLatestStagingDir() string {
-	entries, err := os.ReadDir(h.stagingPath)
-	if err != nil {
-		return ""
-	}
-
-	var latestDir string
-	var latestTime time.Time
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		if info.ModTime().After(latestTime) {
-			latestTime = info.ModTime()
-			latestDir = filepath.Join(h.stagingPath, e.Name())
-		}
-	}
-	return latestDir
-}
-
-// cleanupAlbumDir removes an album directory if beets has moved all music files out
-func (h *Handlers) cleanupAlbumDir(dirPath string) {
-	musicExts := []string{"*.flac", "*.mp3", "*.ogg", "*.m4a", "*.wav", "*.opus"}
-	for _, ext := range musicExts {
-		matches, _ := filepath.Glob(filepath.Join(dirPath, "**", ext))
-		if len(matches) > 0 {
-			return
-		}
-		matches, _ = filepath.Glob(filepath.Join(dirPath, ext))
-		if len(matches) > 0 {
-			return
-		}
-	}
-	os.RemoveAll(dirPath)
-}
-
-// Maximum search results
-const maxResults = 50
