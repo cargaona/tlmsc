@@ -8,8 +8,14 @@ services:
       # Telegram Configuration
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
       
+      - TELEGRAM_ALLOWED_IDS=${TELEGRAM_ALLOWED_IDS:-}
+
       # Path Configuration
       - STAGING_PATH=/data/staging
+
+      # Crate API and job store
+      - CRATE_DB_PATH=/data/crate/crate.db
+      - CRATE_TOKEN=${CRATE_TOKEN:-}
       
       # Debug Mode
       - DEBUG=${DEBUG:-true}
@@ -20,8 +26,11 @@ services:
       
       # Streamrip Credentials - Deezer
       - DEEZER_ARL=${DEEZER_ARL:-}
+    ports:
+      - "8080:8080"
     volumes:
       - staging_data:/data/staging
+      - crate_data:/data/crate
     restart: unless-stopped
     networks:
       - tlmsc_network
@@ -33,6 +42,8 @@ services:
 
 volumes:
   staging_data:
+    driver: local
+  crate_data:
     driver: local
 
 networks:
