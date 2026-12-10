@@ -40,7 +40,7 @@
     <button type="button" class="nav-inbox btn ghost" data-tab="inbox" aria-pressed="{{if eq .Tab "inbox"}}true{{else}}false{{end}}">Inbox{{template "inbox-count-top" (inboxBadges .Inbox.New false)}}</button>
   </div>
 </header>
-
+{{template "source-banner" sourceProblems}}
 <div class="layout">
   <main id="results-wrap" class="results-wrap">
     <div class="loading" role="status" aria-live="polite">

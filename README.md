@@ -209,6 +209,7 @@ touches neither rip nor Navidrome, so it is safe as a liveness probe.
 | `GET`  | `/api/inbox` | `?state=new` (default; also `accepted`, `dismissed`, `auto`, `all`) | `{"items":[...],"new":3}`, newest first |
 | `POST` | `/api/inbox/{id}/accept` | | `202` with `{"item","job"}`; `409` with the reason if it is not new or has no Deezer match; `404` if unknown |
 | `POST` | `/api/inbox/{id}/dismiss` | | `200` with `{"item"}`; `409` if it is not new; `404` if unknown |
+| `GET`  | `/api/sources` | `?refresh=true` (optional: check now) | `{"sources":[{"source","status","message","details","checked_at"}]}` |
 
 A candidate: `source`, `album_id`, `artist`, `title`, `year`, `track_count`,
 `cover_url` (the last three when known) and `in_library`. `warnings` explains
@@ -231,6 +232,27 @@ curl -s -H "Authorization: Bearer $CRATE_TOKEN" 'http://localhost:8080/api/searc
 curl -s -H "Authorization: Bearer $CRATE_TOKEN" -d '{"source":"deezer","album_id":"302127"}' http://localhost:8080/api/requests
 curl -s -H "Authorization: Bearer $CRATE_TOKEN" http://localhost:8080/api/jobs
 ```
+
+### Source health
+
+A dead Deezer ARL, or a Free one asked for FLAC, used to fail silently: rip
+"succeeded" and wrote only `cover.jpg`. Crate now checks its sources about
+10 seconds after startup, every hour, and on demand (`/api/sources?refresh=true`,
+MCP `source_status` with `refresh`), and keeps the last result of each:
+
+- **Deezer** (when `DEEZER_ARL` is set): the same `deezer.getUserData` call
+  deezer-py, and so streamrip, logs in with. `USER_ID` 0 is **down** ("Deezer
+  ARL expired or invalid"); an account without lossless while rip asks for
+  FLAC (streamrip's default quality 2) is **degraded** ("Deezer account is
+  Deezer Free: no lossless"). Deezer does not expose the ARL's expiry, so the
+  details say "expiry unknown". The ARL is never logged or returned.
+- **Soulseek** (when `SLSKD_URL` and `SLSKD_API_KEY` are set): slskd's
+  `GET /api/v0/server` must say connected and logged in.
+- **Navidrome** (when configured): one `ping`; a rejected login is down.
+
+Anything down or degraded shows as a banner at the top of the web UI. When
+Deezer is down and Soulseek is not configured or down too, a new job fails at
+once with that message instead of running rip.
 
 A download requested from Telegram is the same kind of job and shows up in
 `/api/jobs`; `/queue` in Telegram lists jobs from every client.
@@ -314,6 +336,7 @@ behind the same `CRATE_TOKEN` bearer auth as `/api/*`.
 | `inbox_list` | `state` (optional, default `new`) | `items` (`inbox_id`, `origin`, `artist`, `title`, `release_date`, `deezer_id`, `state`, `job_id`, ...) |
 | `inbox_accept` | `inbox_id` | the item, now `accepted`, and its job; an error if it is not new or has no Deezer match |
 | `inbox_dismiss` | `inbox_id` | the item, now `dismissed` |
+| `source_status` | `refresh` (optional) | `sources`: each of `deezer`, `slskd`, `navidrome` that is configured, with `status` (`ok`, `degraded`, `down`), `message`, `details`, `checked_at` |
 
 Claude Code:
 

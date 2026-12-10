@@ -279,3 +279,12 @@ body[data-tab="inbox"] .results-wrap, body[data-tab="inbox"] .queue-panel { disp
 .inbox-actions .btn, .inbox-actions .pill { flex: 1; min-width: 0; padding: 0 8px; font-size: 18px; }
 .inbox-actions .pill { font-size: 13px; }
 .inbox-card .get-error { margin-top: 6px; }
+
+/* Source-health banner: in the flow under the top bar, never over the page. */
+.source-banner {
+  max-width: 1400px; margin: 12px auto 0;
+  padding: 0 calc(env(safe-area-inset-right) + var(--gutter)) 0 calc(env(safe-area-inset-left) + var(--gutter));
+}
+.source-problem { padding: 10px 14px; border-radius: 12px; margin: 0 0 8px; font-size: 14px; background: var(--warn-bg); }
+.source-problem.down { background: var(--err-bg); color: var(--err); }
+.source-problem .muted { display: block; margin-top: 2px; font-size: 13px; }
