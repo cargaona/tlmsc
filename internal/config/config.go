@@ -27,6 +27,18 @@ type Config struct {
 	NavidromeURL      string
 	NavidromeUser     string
 	NavidromePassword string
+
+	// Web Push is on only when all three VAPID settings are set. Keys are
+	// base64url raw P-256 (see `bot -gen-vapid`); the subject is a
+	// mailto: or https: URL push services can reach the operator at.
+	VAPIDPublicKey  string
+	VAPIDPrivateKey string
+	VAPIDSubject    string
+}
+
+// PushEnabled reports whether every VAPID setting is present.
+func (c *Config) PushEnabled() bool {
+	return c.VAPIDPublicKey != "" && c.VAPIDPrivateKey != "" && c.VAPIDSubject != ""
 }
 
 func LoadFromEnv() *Config {
@@ -45,6 +57,10 @@ func LoadFromEnv() *Config {
 		NavidromeURL:      getEnv("NAVIDROME_URL", ""),
 		NavidromeUser:     getEnv("NAVIDROME_USER", ""),
 		NavidromePassword: getEnv("NAVIDROME_PASSWORD", ""),
+
+		VAPIDPublicKey:  strings.TrimSpace(getEnv("VAPID_PUBLIC_KEY", "")),
+		VAPIDPrivateKey: strings.TrimSpace(getEnv("VAPID_PRIVATE_KEY", "")),
+		VAPIDSubject:    strings.TrimSpace(getEnv("VAPID_SUBJECT", "")),
 	}
 
 	return cfg

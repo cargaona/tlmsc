@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"tlmsc/internal/crate"
+	"tlmsc/internal/push"
 	"tlmsc/internal/store"
 )
 
@@ -51,6 +52,8 @@ type Server struct {
 	tmpl  *template.Template
 	// now is the clock, swappable in tests.
 	now func() time.Time
+	// push is nil when Web Push is not configured.
+	push *push.Service
 }
 
 // NewServer builds the UI. An empty token leaves it open, like the API.
@@ -92,6 +95,7 @@ func (s *Server) Handler(next http.Handler) http.Handler {
 	mux.Handle("GET /queue", protect(s.requireSession(s.handleQueue)))
 	mux.Handle("POST /jobs/{id}/cancel", protect(s.requireSession(s.handleCancel)))
 	mux.Handle("POST /jobs/{id}/retry-import", protect(s.requireSession(s.handleRetryImport)))
+	s.pushRoutes(mux, protect)
 	mux.Handle("GET /login", protect(s.handleLoginPage))
 	mux.Handle("POST /login", protect(s.handleLogin))
 	mux.Handle("POST /logout", protect(s.handleLogout))
@@ -154,6 +158,8 @@ type pageData struct {
 	Results  resultsData
 	Queue    queueData
 	LoggedIn bool
+	// PushKey is the VAPID public key; empty hides the notifications toggle.
+	PushKey string
 	// Skeletons is how many placeholder cards the loading state shows.
 	Skeletons []int
 }
@@ -212,6 +218,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, query string) {
 	data := pageData{Query: query, Queue: s.queue(), LoggedIn: s.token != "", Skeletons: make([]int, 6)}
+	if s.push != nil {
+		data.PushKey = s.push.PublicKey()
+	}
 	if query != "" {
 		data.Searched = true
 		data.Results = s.search(query)
