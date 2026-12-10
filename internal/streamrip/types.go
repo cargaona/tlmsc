@@ -29,4 +29,7 @@ type DownloadJob struct {
 	DestPath string
 	Source   string
 	Retries  int
+	// Output is rip's warnings and errors from the last attempt, cleaned and
+	// cut short: per-track failures show up here even when rip exits 0.
+	Output string
 }

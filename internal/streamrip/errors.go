@@ -73,21 +73,44 @@ func ripError(action, source string, err error, stdout, stderr string) error {
 // outputTail returns the last lines of rip's output, cleaned of escapes and
 // box drawing, joined with " | " and capped in length.
 func outputTail(s string) string {
+	return OutputTail(s, outputTailLines, outputTailChars)
+}
+
+// OutputTail returns the last maxLines non-empty lines of a CLI's output,
+// cleaned of ANSI escapes and box drawing, joined with " | " and cut to its
+// last maxChars bytes (plus a "..." marker when cut).
+func OutputTail(s string, maxLines, maxChars int) string {
 	var kept []string
 	for _, l := range strings.Split(cleanOutput(s), "\n") {
 		if l = strings.TrimSpace(l); l != "" {
 			kept = append(kept, l)
 		}
 	}
-	if len(kept) > outputTailLines {
-		kept = kept[len(kept)-outputTailLines:]
+	if len(kept) > maxLines {
+		kept = kept[len(kept)-maxLines:]
 	}
 	out := strings.Join(kept, " | ")
-	if len(out) > outputTailChars {
-		out = "..." + out[len(out)-outputTailChars:]
+	if len(out) > maxChars {
+		out = "..." + out[len(out)-maxChars:]
 		out = strings.ToValidUTF8(out, "")
 	}
 	return out
+}
+
+// problemLine matches the lines of rip's output worth showing a user when a
+// download went wrong: logged warnings and errors, and per-track refusals.
+var problemLine = regexp.MustCompile(`(?i)\b(error|warning|warn|failed|unable|not available|non-?streamable|skipping|quality)\b`)
+
+// ProblemLines returns the last few warning and error lines of rip's output,
+// cleaned and joined with " | ", or "" if there are none.
+func ProblemLines(output string) string {
+	var kept []string
+	for _, l := range strings.Split(cleanOutput(output), "\n") {
+		if l = strings.TrimSpace(l); l != "" && problemLine.MatchString(l) {
+			kept = append(kept, l)
+		}
+	}
+	return OutputTail(strings.Join(kept, "\n"), 6, 300)
 }
 
 // cleanOutput strips ANSI escapes and rich's box-drawing frame from rip's

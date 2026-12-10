@@ -112,3 +112,18 @@ func TestTailBufferKeepsTail(t *testing.T) {
 		t.Errorf("tailBuffer kept %d bytes, suffix %q", len(tb.String()), tb.String()[len(tb.String())-3:])
 	}
 }
+
+func TestProblemLines(t *testing.T) {
+	out := "\x1b[2K\r[12:00:01] INFO     Downloading album\n" +
+		"[12:00:02] WARNING  Track 123 not available for stream on deezer\n" +
+		"Downloading ━━━━━━━━ 100%\n" +
+		"[12:00:03] ERROR    Error downloading track: quality not allowed\n"
+	got := ProblemLines(out)
+	want := "[12:00:02] WARNING  Track 123 not available for stream on deezer | [12:00:03] ERROR    Error downloading track: quality not allowed"
+	if got != want {
+		t.Errorf("ProblemLines = %q, want %q", got, want)
+	}
+	if got := ProblemLines("INFO all good\n"); got != "" {
+		t.Errorf("ProblemLines(clean run) = %q", got)
+	}
+}

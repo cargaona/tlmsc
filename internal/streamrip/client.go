@@ -54,9 +54,10 @@ func (c *Client) Search(query string, source string) ([]Album, error) {
 	return ParseSearchJSON(data)
 }
 
-// Download downloads an album by ID from the given source
-// Progress is sent to the progressCh channel
-func (c *Client) Download(albumID, source string, progressCh chan<- Progress) error {
+// Download downloads an album by ID from the given source. Progress is sent
+// to progressCh. It returns rip's warning and error lines (see ProblemLines)
+// whether or not rip failed: rip exits 0 when every track was refused.
+func (c *Client) Download(albumID, source string, progressCh chan<- Progress) (string, error) {
 	// Use: rip id <source> album <albumID>
 	cmd := exec.Command("rip", "id", source, "album", albumID)
 
@@ -69,11 +70,11 @@ func (c *Client) Download(albumID, source string, progressCh chan<- Progress) er
 	// Pipe stderr (streamrip writes progress to stderr, not stdout)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return fmt.Errorf("failed to create stderr pipe: %w", err)
+		return "", fmt.Errorf("failed to create stderr pipe: %w", err)
 	}
 
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("download failed to start: %w", err)
+		return "", fmt.Errorf("download failed to start: %w", err)
 	}
 
 	scanner := bufio.NewScanner(stderr)
@@ -90,11 +91,12 @@ func (c *Client) Download(albumID, source string, progressCh chan<- Progress) er
 	}
 
 	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("scanner error: %w", err)
+		return ProblemLines(stdout.String() + "\n" + stderrTail.String()), fmt.Errorf("scanner error: %w", err)
 	}
 
+	problems := ProblemLines(stdout.String() + "\n" + stderrTail.String())
 	if err := cmd.Wait(); err != nil {
-		return ripError("download", source, err, stdout.String(), stderrTail.String())
+		return problems, ripError("download", source, err, stdout.String(), stderrTail.String())
 	}
 
 	// Send explicit completion status
@@ -103,7 +105,7 @@ func (c *Client) Download(albumID, source string, progressCh chan<- Progress) er
 		Percent: 100,
 	}
 
-	return nil
+	return problems, nil
 }
 
 // CheckStreamripInstalled checks if streamrip is installed

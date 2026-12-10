@@ -83,8 +83,9 @@ func (w *Worker) download(job *streamrip.DownloadJob, callback DownloadCallback)
 	}()
 
 	// Execute download: rip id <source> album <albumID>
-	err := w.client.Download(job.Album.ID, job.Source, progressCh)
+	output, err := w.client.Download(job.Album.ID, job.Source, progressCh)
 	close(progressCh)
 	<-done
+	job.Output = output
 	return err
 }
