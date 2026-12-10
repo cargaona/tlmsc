@@ -17,6 +17,7 @@ import (
 	"tlmsc/internal/cover"
 	"tlmsc/internal/crate"
 	"tlmsc/internal/download"
+	"tlmsc/internal/health"
 	"tlmsc/internal/listenbrainz"
 	"tlmsc/internal/mcpserver"
 	"tlmsc/internal/navidrome"
@@ -70,6 +71,7 @@ func main() {
 
 	downloadWorker := download.NewWorker(streamripClient, cfg.DebugMode)
 	importer := beets.NewImporter(cfg.StagingPath, cfg.DebugMode)
+	checker := sourceHealth(cfg, library)
 
 	svc := crate.NewService(jobStore, crate.Deps{
 		Sources:  cfg.Sources,
@@ -81,7 +83,11 @@ func main() {
 		Import:   importer.ImportDir,
 		HasAlbum: library.HasAlbum,
 		Rescan:   library.StartScan,
+		Health:   checker,
 	}, cfg.DebugMode)
+	// The checker logs every transition. Web Push (TLM-20) plugs in here:
+	// checker.Notify(svc.NotifySourceDown, svc.NotifySourceUp).
+	checker.Notify(nil, nil)
 
 	// Setup context for graceful shutdown
 	ctx, cancel := context.WithCancel(context.Background())
@@ -111,6 +117,13 @@ func main() {
 		if err := svc.Run(ctx); err != nil && err != context.Canceled {
 			fmt.Printf("[crate] Worker error: %v\n", err)
 		}
+	}()
+
+	// Source health: first round after ~10 s, then hourly.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		checker.Run(ctx)
 	}()
 
 	// The ListenBrainz inbox, if configured.
@@ -224,4 +237,28 @@ func startInbox(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, svc
 		defer wg.Done()
 		runner.Run(ctx)
 	}()
+}
+
+// ripDeezerQuality is the Deezer quality rip downloads at: streamrip's
+// default config has [deezer] quality = 2 (FLAC), and the entrypoint leaves
+// it alone. The Deezer check calls an account that cannot stream it degraded.
+const ripDeezerQuality = 2
+
+// sourceHealth builds the checks for whatever is configured: the Deezer ARL,
+// slskd and Navidrome.
+func sourceHealth(cfg *config.Config, library *navidrome.Client) *health.Checker {
+	client := &http.Client{Timeout: 15 * time.Second}
+	var checks []health.Check
+	if cfg.Health.DeezerARL != "" {
+		checks = append(checks, health.DeezerCheck(cfg.Health.DeezerARL, ripDeezerQuality, client))
+	} else {
+		fmt.Println("[health] DEEZER_ARL not set: Deezer login not checked")
+	}
+	if cfg.Health.SlskdURL != "" && cfg.Health.SlskdAPIKey != "" {
+		checks = append(checks, health.SlskdCheck(cfg.Health.SlskdURL, cfg.Health.SlskdAPIKey, client))
+	}
+	if library.Enabled() {
+		checks = append(checks, health.NavidromeCheck(cfg.NavidromeUser, library.Ping))
+	}
+	return health.NewChecker(checks...)
 }

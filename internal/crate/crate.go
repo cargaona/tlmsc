@@ -15,6 +15,7 @@ import (
 	"tlmsc/internal/beets"
 	"tlmsc/internal/cover"
 	"tlmsc/internal/download"
+	"tlmsc/internal/health"
 	"tlmsc/internal/store"
 	"tlmsc/internal/streamrip"
 )
@@ -84,6 +85,9 @@ type Deps struct {
 	HasAlbum func(artist, album string) (bool, error)
 	// Rescan asks the library server to pick up new files.
 	Rescan func() error
+	// Health is the source-health checker; nil means no checks, and no job
+	// fails fast.
+	Health *health.Checker
 }
 
 // Service owns the job store and the single download worker.
@@ -422,6 +426,9 @@ func (s *Service) process(job *store.Job) {
 		return
 	}
 	if !started {
+		return
+	}
+	if s.failFast(job) {
 		return
 	}
 	fmt.Printf("[crate] Job %d: downloading %s %s\n", job.ID, job.Source, job.AlbumID)
