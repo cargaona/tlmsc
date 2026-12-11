@@ -93,6 +93,7 @@ func main() {
 		Folder:     importer.AlbumDir,
 		HasAudio:   beets.HasMusicFiles,
 		Import:     importer.ImportDir,
+		Cleanup:    importer.CleanImported,
 		MatchAlbum: library.MatchAlbum,
 		Rescan:     library.StartScan,
 		Soulseek:   soulseekFetch(cfg),
