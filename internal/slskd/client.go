@@ -24,12 +24,19 @@ import (
 const FolderTag = "[slskd]"
 
 const (
-	// defaultSearchWait is how long a search may run before its responses
-	// are taken as they are.
-	defaultSearchWait = 15 * time.Second
-	// searchTimeoutMS is the search timeout slskd is asked for; it ends
-	// the search on its side a little before defaultSearchWait.
-	searchTimeoutMS = 12000
+	// DefaultSearchWait is how long a search may run before it is stopped
+	// and its responses taken as they are. slskd only serves a search's
+	// responses once it has completed, and busy searches take 30 s or more.
+	DefaultSearchWait = 60 * time.Second
+	// searchIdle is the searchTimeout slskd is asked for. Soulseek.NET
+	// counts it from the last response, not from the start, so it ends a
+	// search that has gone quiet; the search wait bounds the total.
+	searchIdle = 12 * time.Second
+	// minSearchIdle is the least searchTimeout worth sending.
+	minSearchIdle = time.Second
+	// defaultStopWait is how long a stopped search is polled for slskd to
+	// finish it and store its responses.
+	defaultStopWait = 10 * time.Second
 	// defaultPollInterval spaces the search and transfer polls.
 	defaultPollInterval = 2 * time.Second
 	// maxEnqueueTries is how many ranked folders are tried when a user
@@ -111,14 +118,19 @@ type Client struct {
 	http          *http.Client
 
 	searchWait   time.Duration
+	stopWait     time.Duration
 	pollInterval time.Duration
 }
 
 // NewClient builds a client. downloadsPath is slskd's downloads directory
 // as this process sees it; stagingPath is where albums are handed to beets;
-// timeout bounds a whole transfer. Without a URL, key or downloads path the
-// client is disabled.
-func NewClient(baseURL, apiKey, downloadsPath, stagingPath string, timeout time.Duration, debug bool) *Client {
+// timeout bounds a whole transfer; searchWait bounds a search, and is
+// DefaultSearchWait when not positive. Without a URL, key or downloads path
+// the client is disabled.
+func NewClient(baseURL, apiKey, downloadsPath, stagingPath string, timeout, searchWait time.Duration, debug bool) *Client {
+	if searchWait <= 0 {
+		searchWait = DefaultSearchWait
+	}
 	return &Client{
 		baseURL:       strings.TrimRight(baseURL, "/"),
 		apiKey:        apiKey,
@@ -127,7 +139,8 @@ func NewClient(baseURL, apiKey, downloadsPath, stagingPath string, timeout time.
 		timeout:       timeout,
 		debug:         debug,
 		http:          &http.Client{Timeout: 30 * time.Second},
-		searchWait:    defaultSearchWait,
+		searchWait:    searchWait,
+		stopWait:      defaultStopWait,
 		pollInterval:  defaultPollInterval,
 	}
 }
@@ -152,12 +165,7 @@ func (c *Client) Fetch(album Album, progress func(percent int)) (string, error) 
 		return "", errors.New("nothing to search for")
 	}
 
-	id, err := c.startSearch(text)
-	if err != nil {
-		return "", err
-	}
-	c.waitSearch(id)
-	responses, err := c.responses(id)
+	responses, err := c.search(text)
 	if err != nil {
 		return "", err
 	}
@@ -214,10 +222,48 @@ func FolderName(album Album) string {
 	return strings.TrimLeft(name, ".") + " " + FolderTag
 }
 
-// startSearch starts a network search and returns its id.
+// search runs a network search and returns its responses. slskd keeps a
+// running search's responses in memory and only serves them once it has
+// completed, so the search is waited for; one still running after
+// searchWait is stopped, and its responses read once slskd has finished it.
+func (c *Client) search(text string) ([]Response, error) {
+	start := time.Now()
+	id, err := c.startSearch(text)
+	if err != nil {
+		return nil, err
+	}
+	state, done := c.waitSearch(id, c.searchWait)
+	stopped := false
+	if !done {
+		stopped = true
+		if err := c.stopSearch(id); err != nil {
+			fmt.Printf("[slskd] Search %s still running after %s, stop failed: %v\n", id, c.searchWait, err)
+		}
+		state, done = c.waitSearch(id, c.stopWait)
+	}
+	responses, err := c.responses(id)
+	if err != nil {
+		return nil, err
+	}
+
+	note := ""
+	switch {
+	case stopped && done:
+		note = ", stopped at the deadline"
+	case stopped:
+		note = ", stopped at the deadline but not finished"
+	}
+	fmt.Printf("[slskd] Search for %q took %.0fs and returned %d responses (%s%s)\n",
+		text, time.Since(start).Seconds(), len(responses), state, note)
+	return responses, nil
+}
+
+// startSearch starts a network search and returns its id. searchTimeout is
+// in milliseconds, as Soulseek.NET's SearchOptions takes it.
 func (c *Client) startSearch(text string) (string, error) {
 	var s search
-	body := map[string]any{"searchText": text, "searchTimeout": searchTimeoutMS}
+	idle := max(min(searchIdle, c.searchWait), minSearchIdle)
+	body := map[string]any{"searchText": text, "searchTimeout": idle.Milliseconds()}
 	if _, err := c.do(http.MethodPost, "/api/v0/searches", body, &s); err != nil {
 		return "", fmt.Errorf("failed to start search: %w", err)
 	}
@@ -230,20 +276,38 @@ func (c *Client) startSearch(text string) (string, error) {
 	return s.ID, nil
 }
 
-// waitSearch polls a search until it completes or searchWait has passed.
-func (c *Client) waitSearch(id string) {
-	deadline := time.Now().Add(c.searchWait)
-	for time.Now().Before(deadline) {
+// waitSearch polls a search until it completes or wait has passed, and
+// returns its last known state and whether it completed.
+func (c *Client) waitSearch(id string, wait time.Duration) (string, bool) {
+	deadline := time.Now().Add(wait)
+	state := "unknown"
+	for {
 		var s search
 		if _, err := c.do(http.MethodGet, "/api/v0/searches/"+url.PathEscape(id), nil, &s); err == nil {
+			if s.State != "" {
+				state = s.State
+			}
 			if s.IsComplete || strings.Contains(s.State, "Completed") {
-				return
+				return state, true
 			}
 		} else if c.debug {
 			fmt.Printf("[slskd] Search %s poll failed: %v\n", id, err)
 		}
-		time.Sleep(min(c.pollInterval, time.Until(deadline)))
+		if !time.Now().Before(deadline) {
+			return state, false
+		}
+		time.Sleep(min(c.pollInterval, max(time.Until(deadline), 0)))
 	}
+}
+
+// stopSearch asks slskd to stop a running search (PUT /api/v0/searches/{id});
+// slskd then completes it as "Completed, Cancelled" and stores the
+// responses gathered so far.
+func (c *Client) stopSearch(id string) error {
+	if _, err := c.do(http.MethodPut, "/api/v0/searches/"+url.PathEscape(id), nil, nil); err != nil {
+		return fmt.Errorf("failed to stop search: %w", err)
+	}
+	return nil
 }
 
 func (c *Client) responses(id string) ([]Response, error) {

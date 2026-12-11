@@ -159,6 +159,7 @@ SLSKD_URL=http://slskd:5030
 SLSKD_API_KEY=a-key-from-slskd-web.authentication.api_keys
 SLSKD_DOWNLOADS_PATH=/data/slskd/downloads   # slskd's downloads dir, as Crate sees it
 SLSKD_TIMEOUT=20m                            # a transfer unfinished by then falls back to Deezer
+SLSKD_SEARCH_WAIT=60s                        # a search still running by then is stopped and read as it is
 
 # ListenBrainz inbox (optional; see "Inbox" below). Empty user = off.
 LISTENBRAINZ_USER=your_listenbrainz_name
@@ -373,7 +374,10 @@ count. If any of the three is unset the log says `[slskd] ... disabled` once
 and everything comes from Deezer as before.
 
 For each job Crate searches slskd for "artist title" (`POST /api/v0/searches`,
-polled up to 15 s), groups the response files by user and folder, and keeps
+polled until it completes; slskd only serves a search's responses once it has
+completed). A search still running after `SLSKD_SEARCH_WAIT` (default `60s`)
+is stopped (`PUT /api/v0/searches/{id}`) and the responses it had gathered
+are read once slskd has finished it. Crate then groups the response files by user and folder, and keeps
 the folders whose audio file count equals Deezer's track count exactly. FLAC
 ranks above MP3 at 320 kbps or more, which ranks above everything else;
 a folder with any MP3 under 192 kbps is dropped. Ties go to a free upload
