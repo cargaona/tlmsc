@@ -44,6 +44,10 @@ var (
 // did not make it into the library.
 const importFailedPrefix = "Downloaded, but the import failed: "
 
+// keptNotePrefix starts the note of a done job whose staging folder was
+// kept because the library could not be seen to hold the album.
+const keptNotePrefix = "Imported to library, but its staging folder was kept: "
+
 // folderClockSlack allows for filesystem timestamps lagging the wall clock
 // when looking for the folder a download just made.
 const folderClockSlack = 2 * time.Second
@@ -96,6 +100,10 @@ type Deps struct {
 	// Import moves an album folder into the library; its error is
 	// user-facing.
 	Import func(dir string) error
+	// Cleanup removes an imported album's staging folder once the library
+	// is seen to hold what the import that started at since brought in; its
+	// error says why the folder was kept. nil keeps every folder.
+	Cleanup func(dir string, since time.Time) error
 	// MatchAlbum asks the library whether it already holds an album, and
 	// whether under the same name or another edition's.
 	MatchAlbum func(artist, album string) (match.Kind, error)
@@ -624,14 +632,23 @@ func (s *Service) importJob(job *store.Job) {
 		s.setStatus(job, store.StatusFailed, 100, importFailedPrefix+beets.NoAudioMessage)
 		return
 	}
+	since := time.Now()
 	if err := s.deps.Import(job.Folder); err != nil {
+		// The folder stays, so Retry import has something to import.
 		fmt.Printf("[import] Job %d: import failed: %v\n", job.ID, err)
 		s.setStatus(job, store.StatusFailed, 100, importFailedPrefix+err.Error())
 		return
 	}
 
 	fmt.Printf("[crate] Job %d: imported\n", job.ID)
-	s.setStatus(job, store.StatusDone, 100, "")
+	note := ""
+	if s.deps.Cleanup != nil {
+		if err := s.deps.Cleanup(job.Folder, since); err != nil {
+			fmt.Printf("[import] Job %d: kept %s in staging: %v\n", job.ID, job.Folder, err)
+			note = keptNotePrefix + err.Error()
+		}
+	}
+	s.setStatus(job, store.StatusDone, 100, note)
 	s.Rescan()
 }
 

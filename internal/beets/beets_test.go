@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -134,9 +135,9 @@ func TestImportDirSucceeds(t *testing.T) {
 	if err := NewImporter(filepath.Dir(dir), false).ImportDir(dir); err != nil {
 		t.Fatalf("ImportDir = %v", err)
 	}
-	// The fake beet does not move files, so the folder must stay.
+	// Removing the folder is CleanImported's job, after a library check.
 	if !HasMusicFiles(dir) {
-		t.Error("folder with music was removed")
+		t.Error("ImportDir removed the folder")
 	}
 }
 
@@ -212,13 +213,89 @@ func TestHasMusicFiles(t *testing.T) {
 	}
 }
 
-// CleanupDir must never remove a bracketed folder that still has music.
-func TestCleanupDirKeepsMusic(t *testing.T) {
-	dir := mkAlbum(t, t.TempDir(), "A - B (2020) [FLAC] [16B-44.1kHz]", "Disc 1/01. A - x.flac")
-	if CleanupDir(dir) {
-		t.Fatal("CleanupDir removed a folder with music")
+// fakeBeetLs puts a `beet` on PATH whose `ls` prints items lines (one per
+// library item) and exits with code, recording its arguments in the
+// returned file.
+func fakeBeetLs(t *testing.T, items, code int) (argsFile string) {
+	t.Helper()
+	bin := t.TempDir()
+	argsFile = filepath.Join(bin, "ls-args")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = ls ]; then\n" +
+		"  for a in \"$@\"; do echo \"$a\"; done > '" + argsFile + "'\n" +
+		"  i=0; while [ $i -lt " + strconv.Itoa(items) + " ]; do i=$((i+1)); echo $i; done\n" +
+		"  echo 'library locked' >&2\n" +
+		"  exit " + strconv.Itoa(code) + "\n" +
+		"fi\n" +
+		"exit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "beet"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "Disc 1", "01. A - x.flac")); err != nil {
-		t.Fatalf("music gone: %v", err)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return argsFile
+}
+
+const twoDiscs = "Rihanna - Rated R (Deluxe Edition) (2009) [FLAC] [16B-44.1kHz]"
+
+// The folder goes once the library holds as many new items as it has audio
+// files, and the query is the read-only `beet ls` on the added date.
+func TestCleanImportedRemovesVerifiedAlbum(t *testing.T) {
+	argsFile := fakeBeetLs(t, 2, 0)
+	staging := t.TempDir()
+	dir := mkAlbum(t, staging, twoDiscs, "cover.jpg", "Disc 1/01. x.flac", "Disc 2/01. y.flac")
+	since := time.Date(2026, 12, 11, 10, 4, 5, 600, time.Local)
+
+	if err := NewImporter(staging, false).CleanImported(dir, since); err != nil {
+		t.Fatalf("CleanImported = %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("folder still there: %v", err)
+	}
+	args, _ := os.ReadFile(argsFile)
+	if want := "ls\n-f\n$id\nadded:2026-12-11T10:04:05..\n"; string(args) != want {
+		t.Errorf("beet args = %q, want %q", args, want)
+	}
+}
+
+func TestCleanImportedKeepsUnverifiedAlbum(t *testing.T) {
+	cases := []struct {
+		name        string
+		items, code int
+		want        string
+	}{
+		{"fewer items than files", 1, 0, "the library shows 1 tracks added since the import started, the folder has 2"},
+		{"nothing added", 0, 0, "the library shows 0 tracks"},
+		{"beet ls fails", 5, 1, "could not check the library: beet ls failed (exit status 1): library locked"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fakeBeetLs(t, c.items, c.code)
+			staging := t.TempDir()
+			dir := mkAlbum(t, staging, twoDiscs, "Disc 1/01. x.flac", "Disc 2/01. y.flac")
+			err := NewImporter(staging, false).CleanImported(dir, time.Now())
+			if err == nil || !strings.HasPrefix(err.Error(), c.want) {
+				t.Errorf("CleanImported = %v, want %q", err, c.want)
+			}
+			if countMusicFiles(dir) != 2 {
+				t.Error("an unverified album lost its files")
+			}
+		})
+	}
+}
+
+// Nothing outside staging, or staging itself, is ever removed, whatever
+// the library says.
+func TestCleanImportedOnlyRemovesStagingFolders(t *testing.T) {
+	fakeBeetLs(t, 100, 0)
+	staging := t.TempDir()
+	outside := mkAlbum(t, t.TempDir(), "A - B", "01. x.flac")
+	nested := mkAlbum(t, staging, "A - B/Disc 1", "01. x.flac")
+	for _, dir := range []string{outside, nested, staging, staging + "/A - B/.."} {
+		if err := NewImporter(staging, false).CleanImported(dir, time.Now()); err == nil {
+			t.Errorf("CleanImported(%q) removed it", dir)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("%q gone: %v", dir, err)
+		}
 	}
 }

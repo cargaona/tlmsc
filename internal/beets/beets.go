@@ -44,10 +44,11 @@ func NewImporter(stagingPath string, debug bool) *Importer {
 	return &Importer{stagingPath: stagingPath, debug: debug}
 }
 
-// ImportDir imports one album folder and removes it once beets has moved
-// its files out. A folder without music fails before beets runs. Any import
-// that moved nothing fails with a plain reason followed by the end of
-// beets' output.
+// ImportDir imports one album folder. A folder without music fails before
+// beets runs. Any import that moved nothing fails with a plain reason
+// followed by the end of beets' output. The folder stays in staging either
+// way: beets copies, and CleanImported removes it once the library is seen
+// to hold the album.
 func (i *Importer) ImportDir(dir string) error {
 	if !HasMusicFiles(dir) {
 		fmt.Printf("[import] %s: %s\n", filepath.Base(dir), NoAudioMessage)
@@ -65,11 +66,71 @@ func (i *Importer) ImportDir(dir string) error {
 		fmt.Printf("[import] %s: %s\n", filepath.Base(dir), reason)
 		return errors.New(reason)
 	}
+	return nil
+}
 
-	if !CleanupDir(dir) {
-		fmt.Printf("[import] %s: beets finished but music files are still in staging\n", filepath.Base(dir))
+// CleanImported removes an album folder from staging once the library holds
+// what ImportDir just imported from it, and otherwise keeps it and says why.
+// since is when that import started.
+//
+// beets copies into the library (import.copy) and records no source path,
+// and an asis import tags the album from the files, which may not spell the
+// artist or title the way the job does. So the album is not looked up by
+// name: beets is asked, read-only, how many items it added to the library
+// since the import started, and there must be at least as many as the
+// folder has audio files. Imports run one at a time, so those items are this
+// album's. Only a folder directly inside staging is ever removed.
+func (i *Importer) CleanImported(dir string, since time.Time) error {
+	staging, err := filepath.Abs(i.stagingPath)
+	if err != nil {
+		return fmt.Errorf("staging path: %w", err)
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil || filepath.Dir(abs) != staging {
+		return fmt.Errorf("%s is not an album folder in staging", dir)
+	}
+
+	want := countMusicFiles(abs)
+	got, err := ItemsAddedSince(since)
+	if err != nil {
+		return fmt.Errorf("could not check the library: %w", err)
+	}
+	if got < want {
+		return fmt.Errorf("the library shows %d tracks added since the import started, the folder has %d", got, want)
+	}
+	if err := os.RemoveAll(abs); err != nil {
+		return fmt.Errorf("could not remove it: %w", err)
+	}
+	if i.debug {
+		fmt.Printf("[import] %s: %d tracks in the library, staging folder removed\n", filepath.Base(abs), got)
 	}
 	return nil
+}
+
+// addedQueryFormat is beets' date query format to the second. beets reads
+// it in local time, as Format writes it.
+const addedQueryFormat = "2006-01-02T15:04:05"
+
+// ItemsAddedSince counts the library items beets added at or after t, to
+// the second, with the read-only `beet ls -f '$id' added:<t>..`.
+func ItemsAddedSince(t time.Time) (int, error) {
+	cmd := exec.Command("beet", "ls", "-f", "$id", "added:"+t.Local().Format(addedQueryFormat)+"..")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if tail := streamrip.OutputTail(stderr.String(), outputTailLines, outputTailChars); tail != "" {
+			return 0, fmt.Errorf("beet ls failed (%v): %s", err, tail)
+		}
+		return 0, fmt.Errorf("beet ls failed: %w", err)
+	}
+	n := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // Explain turns beet import's output and exit error into a user-facing
@@ -173,7 +234,18 @@ const maxMusicDepth = 3
 // [16B-44.1kHz]", and filepath.Glob reads those brackets as character
 // classes, so a glob under such a folder never matches anything.
 func HasMusicFiles(dir string) bool {
-	found := false
+	return walkMusicFiles(dir, true) > 0
+}
+
+// countMusicFiles is how many audio files HasMusicFiles would find in dir.
+func countMusicFiles(dir string) int {
+	return walkMusicFiles(dir, false)
+}
+
+// walkMusicFiles counts the audio files in dir down to maxMusicDepth,
+// stopping at the first one if first is set.
+func walkMusicFiles(dir string, first bool) int {
+	found := 0
 	errFound := errors.New("found")
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -186,8 +258,10 @@ func HasMusicFiles(dir string) bool {
 			return nil
 		}
 		if musicExts[strings.ToLower(filepath.Ext(path))] {
-			found = true
-			return errFound
+			found++
+			if first {
+				return errFound
+			}
 		}
 		return nil
 	})
@@ -201,13 +275,4 @@ func depth(root, path string) int {
 		return 0
 	}
 	return strings.Count(rel, string(filepath.Separator)) + 1
-}
-
-// CleanupDir removes an album directory if beets has moved all music files
-// out of it, and reports whether it did.
-func CleanupDir(dir string) bool {
-	if HasMusicFiles(dir) {
-		return false
-	}
-	return os.RemoveAll(dir) == nil
 }
