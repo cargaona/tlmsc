@@ -133,7 +133,7 @@ func TestSlskdNoCandidateFallsBackToDeezer(t *testing.T) {
 	}))
 	defer srv.Close()
 	staging := t.TempDir()
-	client := slskd.NewClient(srv.URL, "k", t.TempDir(), staging, time.Second, false)
+	client := slskd.NewClient(srv.URL, "k", t.TempDir(), staging, time.Second, time.Second, false)
 
 	ripped := 0
 	s, _ := newTestService(t, Deps{

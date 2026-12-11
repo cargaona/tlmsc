@@ -50,6 +50,16 @@ func TestSlskdTimeout(t *testing.T) {
 	}
 }
 
+func TestSlskdSearchWait(t *testing.T) {
+	cases := map[string]time.Duration{"": time.Minute, "90s": 90 * time.Second, "2m": 2 * time.Minute, "soon": time.Minute, "0s": time.Minute}
+	for raw, want := range cases {
+		t.Setenv("SLSKD_SEARCH_WAIT", raw)
+		if got := LoadFromEnv().SlskdSearchWait; got != want {
+			t.Errorf("SLSKD_SEARCH_WAIT=%q: got %s, want %s", raw, got, want)
+		}
+	}
+}
+
 func TestListenBrainzConfig(t *testing.T) {
 	for _, k := range []string{"LISTENBRAINZ_USER", "LISTENBRAINZ_TOKEN", "LISTENBRAINZ_FOLLOW", "LISTENBRAINZ_AUTO_PER_DAY"} {
 		t.Setenv(k, "")

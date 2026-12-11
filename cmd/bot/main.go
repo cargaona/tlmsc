@@ -236,12 +236,12 @@ func startTelegram(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, 
 // soulseekFetch returns slskd's album fetch when slskd is configured, or nil
 // (Deezer only) when it is not.
 func soulseekFetch(cfg *config.Config) func(slskd.Album, func(int)) (string, error) {
-	client := slskd.NewClient(cfg.SlskdURL, cfg.SlskdAPIKey, cfg.SlskdDownloadsPath, cfg.StagingPath, cfg.SlskdTimeout, cfg.DebugMode)
+	client := slskd.NewClient(cfg.SlskdURL, cfg.SlskdAPIKey, cfg.SlskdDownloadsPath, cfg.StagingPath, cfg.SlskdTimeout, cfg.SlskdSearchWait, cfg.DebugMode)
 	if !client.Enabled() {
 		fmt.Println("[slskd] SLSKD_URL, SLSKD_API_KEY or SLSKD_DOWNLOADS_PATH not set: Soulseek disabled, Deezer only")
 		return nil
 	}
-	fmt.Printf("[slskd] Trying Soulseek through %s first (timeout %s), Deezer as fallback\n", cfg.SlskdURL, cfg.SlskdTimeout)
+	fmt.Printf("[slskd] Trying Soulseek through %s first (search wait %s, transfer timeout %s), Deezer as fallback\n", cfg.SlskdURL, cfg.SlskdSearchWait, cfg.SlskdTimeout)
 	return client.Fetch
 }
 

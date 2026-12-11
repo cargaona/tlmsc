@@ -11,6 +11,10 @@ import (
 // defaultSlskdTimeout bounds one Soulseek transfer before Deezer takes over.
 const defaultSlskdTimeout = 20 * time.Minute
 
+// defaultSlskdSearchWait bounds one Soulseek search; a search still running
+// then is stopped and its responses read as they are.
+const defaultSlskdSearchWait = 60 * time.Second
+
 type Config struct {
 	// TelegramToken is optional: without it the bot does not run, and the
 	// service is the JSON API alone.
@@ -40,12 +44,13 @@ type Config struct {
 
 	// Soulseek through slskd is tried before Deezer; it is off unless URL,
 	// API key and downloads path are all set. SlskdDownloadsPath is slskd's
-	// downloads directory as this process sees it, and SlskdTimeout bounds
-	// one album's transfer.
+	// downloads directory as this process sees it, SlskdTimeout bounds
+	// one album's transfer and SlskdSearchWait one search.
 	SlskdURL           string
 	SlskdAPIKey        string
 	SlskdDownloadsPath string
 	SlskdTimeout       time.Duration
+	SlskdSearchWait    time.Duration
 
 	// ListenBrainz feeds the inbox; it is off when ListenBrainzUser is
 	// empty. The token is optional (everything read is public) and secret.
@@ -112,6 +117,7 @@ func LoadFromEnv() *Config {
 		SlskdAPIKey:        getEnv("SLSKD_API_KEY", ""),
 		SlskdDownloadsPath: getEnv("SLSKD_DOWNLOADS_PATH", ""),
 		SlskdTimeout:       duration("SLSKD_TIMEOUT", defaultSlskdTimeout),
+		SlskdSearchWait:    duration("SLSKD_SEARCH_WAIT", defaultSlskdSearchWait),
 
 		ListenBrainzUser:       strings.TrimSpace(getEnv("LISTENBRAINZ_USER", "")),
 		ListenBrainzToken:      getEnv("LISTENBRAINZ_TOKEN", ""),
